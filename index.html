@@ -397,6 +397,15 @@
     #receipt-file-input {
       display: none;
     }
+    #receipt-batch { margin: 12px 0; padding: 12px; background: var(--surface); border-radius: var(--radius-md); }
+    #receipt-batch p { margin: 6px 0; }
+    #batch-photo-list { padding-left: 1.6em; margin: 8px 0; }
+    #batch-photo-list li { margin: 4px 0; overflow-wrap: anywhere; }
+    .ocr-row-note { color: var(--warning-ink); font-size: .85rem; }
+    button.item-price { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; min-height: 44px; cursor: pointer; }
+    .batch-active #receipt-camera, .batch-active #action-panel, .batch-active #amazon-entry,
+    .batch-active #clipboard-detect-banner, .batch-active #preview-section .single-photo-action,
+    body:not(.batch-active) .batch-photo-action { display: none !important; }
 
     /* ローディング状態 */
     .loading-overlay {
@@ -1118,7 +1127,17 @@
       <div class="camera-hero-badge">おすすめ</div>
     </label>
     <input type="file" id="receipt-file-input" accept="image/*" capture="environment" onchange="handleFileSelected(event)">
+    <button type="button" class="btn-block btn-secondary" onclick="document.getElementById('gallery-photos').click()">撮った写真をまとめて選ぶ</button>
+    <small>店や日付を分けたいときは、レシート1枚につき写真1枚を選んでください。</small>
+    <input type="file" hidden id="gallery-photos" accept="image/*" multiple onchange="beginPhotoBatch(this)">
   </section>
+  <section id="receipt-batch" hidden>
+    <strong id="batch-progress" role="status"></strong>
+    <ol id="batch-photo-list"></ol>
+    <small>確認した明細は端末に保管します。確認前に画面を閉じた場合は、その写真を選び直してください。</small>
+    <button type="button" class="chip-btn" onclick="closePhotoBatch()">一覧を閉じる</button>
+  </section>
+  <p id="receipt-timing" hidden role="status"></p>
 
   <!-- クリップボード自動検知バナー (Geminiから戻った時に自動検知) -->
   <div id="clipboard-detect-banner" style="display: none; background: linear-gradient(135deg, #7C3AED 0%, #4F46E5 100%); color: #FFF; padding: 12px 14px; border-radius: var(--radius-md); margin-bottom: 12px; box-shadow: 0 4px 12px rgba(124, 58, 237, 0.3); align-items: center; justify-content: space-between; cursor: pointer;" onclick="applyAutoDetectedClipboard()">
@@ -1156,7 +1175,7 @@
   </section>
 
   <!-- Amazon の注文メールから登録 -->
-  <button type="button" class="breakdown-open-btn" onclick="openAmazonModal()">
+  <button type="button" id="amazon-entry" class="breakdown-open-btn" onclick="openAmazonModal()">
     📦 Amazonの注文から登録
     <small>注文確認メール（夫のGmail）から品名と金額を読み取り、下見してから登録します</small>
   </button>
@@ -1174,13 +1193,17 @@
       <div class="preview-title">
         <span>📋</span> 解析結果の確認
       </div>
-      <span class="match-badge" id="match-badge">✅ 合計一致</span>
+      <span class="match-badge" id="match-badge">合計未照合</span>
     </div>
 
     <!-- 品目脱落警告バナー -->
     <div class="warning-banner" id="omission-warning">
       ⚠️ 印字合計と品目小計に差額があります。読み落とされた品目があれば下の「＋品目追加」で補正してください。
     </div>
+    <details id="receipt-original" hidden>
+      <summary>読み取り元の写真を確認</summary>
+      <a target="_blank" rel="noopener" aria-label="元の写真を拡大"><img alt="読み取り元のレシート写真" style="display:block;max-width:100%;height:auto"></a>
+    </details>
 
     <!-- 店舗・日付 -->
     <div style="display: grid; grid-template-columns: 2fr 1.2fr; gap: 8px; margin-bottom: 14px;">
@@ -1252,6 +1275,13 @@
     <div class="items-container" id="items-list">
       <!-- JavaScriptで動的生成 -->
     </div>
+    <div id="split-review" hidden>
+      <button type="button" class="chip-btn" id="split-toggle" onclick="toggleReceiptSplit()">1枚の写真をレシート別に分ける</button>
+      <div id="split-controls" hidden>
+        <p>上で店舗・日付・支払者を確認し、そのレシートの明細だけにチェックしてください。残りは続けて確認できます。</p>
+        <button type="button" class="btn-block btn-primary" id="split-save" onclick="submitExpenses(true, true)">選んだ明細を端末に保管</button>
+      </div>
+    </div>
 
     <!-- リアルタイム負担内訳バー -->
     <div class="live-share-bar">
@@ -1261,13 +1291,15 @@
     </div>
 
     <!-- デュアル登録アクション -->
-    <button type="button" class="btn-block btn-next-scan" onclick="submitExpenses(true)">
+    <button type="button" class="btn-block btn-next-scan single-photo-action" onclick="submitExpenses(true)">
       端末に保管して次を撮る
     </button>
-    <button type="button" class="btn-block btn-primary" id="submit-btn" onclick="submitExpenses(false)">
+    <button type="button" class="btn-block btn-primary single-photo-action" id="submit-btn" onclick="submitExpenses(false)">
       入力を終えて同期
     </button>
-    <button type="button" class="btn-block btn-secondary" onclick="cancelPreview()">
+    <button type="button" class="btn-block btn-primary batch-photo-action" onclick="submitExpenses(true)">この明細を確認して保管</button>
+    <button type="button" class="btn-block btn-secondary batch-photo-action" onclick="if (reviewingPhoto && confirm('この写真を登録せずに次へ進みますか？')) finishPhoto('skipped')">この写真をスキップ</button>
+    <button type="button" class="btn-block btn-secondary single-photo-action" onclick="cancelPreview()">
       キャンセル
     </button>
   </section>
@@ -2051,10 +2083,167 @@
 
   // ① レシート撮影 (API)
   let currentRawImage = null;
+  let photoBatch = null;
+  let reviewingPhoto = null;
+  let ocrReview = null;
+  let singleCapture = null;
+  let referenceUrl = '';
+  function setPhotoReference(file) {
+    const details = document.getElementById('receipt-original');
+    details.open = false;
+    details.hidden = !file;
+    const img = details.querySelector('img');
+    const link = details.querySelector('a');
+    img.removeAttribute('src'); link.removeAttribute('href');
+    if (referenceUrl) URL.revokeObjectURL(referenceUrl);
+    referenceUrl = '';
+    details.ontoggle = () => {
+      if (details.open && file && !referenceUrl) {
+        referenceUrl = URL.createObjectURL(file);
+        link.href = referenceUrl; img.src = referenceUrl;
+      }
+    };
+  }
+  function showReceiptTiming(count, start, lastRead, verified) {
+    const field = document.getElementById('receipt-timing');
+    const seconds = end => ((end - start) / 1000).toFixed(1) + '秒';
+    field.textContent = '写真' + count + '枚の選択から　読み取り完了 ' + seconds(lastRead) +
+      (verified ? ' ／ 明細の確認完了 ' + seconds(verified) : '');
+    field.hidden = false;
+  }
+
+  async function compressPhoto(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      return compressImage_(img, 850, 2600, 0.65);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function beginPhotoBatch(input) {
+    const files = Array.from(input.files);
+    input.value = '';
+    if (photoBatch || currentAnalysis || !files.length) return;
+    if (!navigator.locks) { alert('このブラウザでは、カメラから1枚ずつ登録してください。'); return; }
+    photoBatch = {photos:files.map(file => ({file, status:'queued'})), running:false, endpoint:getGasEndpointUrl(), start:performance.now()};
+    document.getElementById('receipt-timing').hidden = true;
+    document.body.classList.add('batch-active');
+    document.getElementById('receipt-batch').hidden = false;
+    drawPhotoBatch();
+    runPhotoBatch(photoBatch);
+  }
+
+  function drawPhotoBatch() {
+    const photos = photoBatch.photos;
+    const read = photos.filter(p => p.result).length;
+    const held = photos.filter(p => p.status === 'held').length;
+    const errors = photos.filter(p => p.status === 'error').length;
+    if (read === photos.length && photoBatch.lastRead) {
+      if (held === photos.length && !photoBatch.verified) photoBatch.verified = performance.now();
+      showReceiptTiming(read, photoBatch.start, photoBatch.lastRead, photoBatch.verified);
+    }
+    document.getElementById('batch-progress').textContent = '写真' + photos.length + '枚のうち' + read + '枚を読み取り、残り' + (photos.length-read) + '枚' +
+      (errors ? '（うち失敗' + errors + '枚）' : '') + ' ／ 確認済み' + held + '枚';
+    const list = document.getElementById('batch-photo-list');
+    list.replaceChildren();
+    const labels = {queued:'順番待ち', reading:'読み取り中', error:'読み取り失敗', skipped:'スキップ', ready:'未確認', held:'確認済み'};
+    for (const p of photos) {
+      const row = document.createElement('li');
+      const label = p === reviewingPhoto ? '確認中' : labels[p.status];
+      row.textContent = (p.result ? (p.result.data.storeName || '店舗名不明') + '・' + p.result.data.items.length + '明細' : p.file.name) + '　' + label;
+      if (p.status === 'error') {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'chip-btn';
+        retry.textContent = 'この写真を再試行';
+        retry.onclick = () => { p.status = 'queued'; drawPhotoBatch(); runPhotoBatch(photoBatch); };
+        row.append('　' + p.message + ' ', retry);
+      }
+      list.append(row);
+    }
+  }
+
+  function openNextPhoto() {
+    if (!photoBatch) return;
+    if (!reviewingPhoto) {
+      reviewingPhoto = photoBatch.photos.find(p => p.status === 'ready');
+      if (reviewingPhoto) handleAnalysisSuccess(reviewingPhoto.result);
+    }
+    drawPhotoBatch();
+  }
+
+  async function runPhotoBatch(batch) {
+    if (batch.running) return;
+    batch.running = true;
+    try {
+      let p;
+      while (photoBatch === batch && (p = batch.photos.find(photo => photo.status === 'queued'))) {
+        p.status = 'reading';
+        drawPhotoBatch();
+        try {
+          const base64Data = await compressPhoto(p.file);
+          if (photoBatch !== batch) return;
+          if (batch.endpoint !== getGasEndpointUrl()) throw Error('接続先が変わりました。元に戻して再試行してください。');
+          const res = await callGasApi('analyze', {base64Data, mimeType:'image/jpeg'});
+          if (photoBatch !== batch) return;
+          if (!res || !res.ok) {
+            if (res?.code === 'AUTH' || !navigator.onLine) {
+              p.status = 'error';
+              p.message = '接続を確認して、この写真から再開してください。';
+              drawPhotoBatch();
+              return;
+            }
+            throw Error(res?.error || '解析結果を取得できません。');
+          }
+          if (!validPhotoResult(res)) throw Error('品目を読み取れませんでした。');
+          p.result = res;
+          p.status = 'ready';
+          batch.lastRead = performance.now();
+        } catch (err) {
+          if (photoBatch !== batch) return;
+          p.message = err.name === 'EncodingError' ? '画像を開けませんでした。' : err.message;
+          p.status = 'error';
+        }
+        openNextPhoto();
+      }
+    } finally { batch.running = false; }
+  }
+
+  function finishPhoto(status) {
+    reviewingPhoto.status = status;
+    reviewingPhoto.file = null;
+    reviewingPhoto = null;
+    cancelPreview();
+    openNextPhoto();
+  }
+
+  function closePhotoBatch() {
+    if (!photoBatch) return;
+    const remaining = photoBatch.photos.filter(p => !['held','skipped'].includes(p.status)).length;
+    if (remaining && !confirm('未確認の写真が' + remaining + '枚あります。一覧を閉じると選び直しになります。閉じますか？')) return;
+    photoBatch = null;
+    reviewingPhoto = null;
+    cancelPreview();
+    document.getElementById('receipt-batch').hidden = true;
+    document.body.classList.remove('batch-active');
+  }
+
+  function validPhotoResult(res) {
+    const items = res?.data?.items;
+    return Array.isArray(items) && items.every(it => it && typeof it.itemName === 'string' &&
+      it.itemName.trim() && it.amount != null && String(it.amount).trim() && Number.isFinite(Number(it.amount))) &&
+      items.some(it => !receiptRowNote(it));
+  }
 
   function handleFileSelected(event) {
     const file = event.target.files[0];
     if (!file) return;
+    singleCapture = {file, start:performance.now()};
+    document.getElementById('receipt-timing').hidden = true;
 
     document.getElementById('receipt-camera').hidden = true;
     document.getElementById('action-panel').style.display = 'none';
@@ -2151,8 +2340,8 @@
   }
 
   function handleAnalysisSuccess(res) {
-    if (!res || !res.ok) {
-      handleAnalysisError(res ? res.error : '不明なエラー');
+    if (!res?.ok || !validPhotoResult(res)) {
+      handleAnalysisError(res?.error || '写真から品目を読み取れませんでした。');
       return;
     }
 
@@ -2160,22 +2349,18 @@
     document.getElementById('loading-overlay').style.display = 'none';
     currentAnalysis = res.data;
 
-    const warnBanner = document.getElementById('omission-warning');
-    const badge = document.getElementById('match-badge');
-    if (res.discrepancyType === 'OMISSION') {
-      warnBanner.style.display = 'block';
-      badge.textContent = '⚠️ 差額大・要確認';
-      badge.className = 'match-badge warning';
-    } else {
-      warnBanner.style.display = 'none';
-      badge.textContent = '✅ 合計一致';
-      badge.className = 'match-badge';
+    ocrReview = {data: res.data, discrepancy: res.discrepancyType, heldTotal:0, parts:0, selection:null, endpoint:getGasEndpointUrl()};
+    setPhotoReference(reviewingPhoto ? reviewingPhoto.file : singleCapture?.file);
+    if (!reviewingPhoto && singleCapture) {
+      singleCapture.read = performance.now();
+      showReceiptTiming(1, singleCapture.start, singleCapture.read);
     }
-
     renderPreview();
   }
 
   function handleAnalysisError(err) {
+    singleCapture = null;
+    setPhotoReference(null);
     currentRawImage = null;
     document.getElementById('receipt-file-input').value = '';
     document.getElementById('receipt-camera').hidden = false;
@@ -2258,7 +2443,7 @@
   }
 
   function applyAutoDetectedClipboard() {
-    if (!autoDetectedText) return;
+    if (photoBatch || !autoDetectedText) return;
     document.getElementById('paste-textarea').value = autoDetectedText;
     const banner = document.getElementById('clipboard-detect-banner');
     if (banner) banner.style.display = 'none';
@@ -2266,6 +2451,7 @@
   }
 
   function parsePastedText() {
+    if (photoBatch) return;
     const raw = document.getElementById('paste-textarea').value.trim();
     if (!raw) {
       alert('テキストが入力されていません。');
@@ -2398,6 +2584,48 @@
 
   // プレビュー描画 (HITL)
   let lastPreview;
+  function receiptRowNote(item) {
+    const name = item.itemName.normalize('NFKC').replace(/[\s（）()]/g, '');
+    if (/脱落疑い/.test(name)) return '読み落とし候補。原票の品目を確認';
+    if (/端数調整/.test(name)) return '差額の調整行。原票と確認';
+    return '';
+  }
+  function updateOcrReview(total) {
+    if (!ocrReview || currentAnalysis !== ocrReview.data) return;
+    const target = currentAnalysis.totalAmount;
+    const hasTotal = target !== null && target !== undefined && String(target).trim() !== '' && Number.isSafeInteger(Number(target)) && Number(target) > 0;
+    const noted = currentAnalysis.items.filter(it => receiptRowNote(it)).length;
+    const badge = document.getElementById('match-badge');
+    const warn = document.getElementById('omission-warning');
+    const delta = hasTotal ? total + ocrReview.heldTotal - Number(target) : null;
+    let message = '';
+    if (!hasTotal) message = '原票の合計を読み取れませんでした。';
+    else if (delta !== 0) message = '明細合計が読み取った合計より' + formatYen(Math.abs(delta)) + (delta > 0 ? '多く' : '少なく') + 'なっています。';
+    else if (ocrReview.discrepancy === 'OMISSION' || ocrReview.discrepancy === 'ROUNDING') message = '読み取り時に差額がありました。原票で確認してください。';
+    if (noted) message += ' 明細' + currentAnalysis.items.length + '行のうち要確認' + noted + '行。';
+    badge.textContent = message ? '要確認' : '読み取った合計と一致';
+    badge.className = 'match-badge' + (message ? ' warning' : '');
+    warn.textContent = message.trim();
+    warn.style.display = message ? 'block' : 'none';
+  }
+  function toggleReceiptSplit() {
+    if (!ocrReview || ocrReview.data !== currentAnalysis || reviewingPhoto) return;
+    ocrReview.selection = ocrReview.selection ? null : new Set();
+    renderPreview();
+  }
+  function updateSplitControls() {
+    const enabled = ocrReview?.data === currentAnalysis && !reviewingPhoto && !!navigator.locks;
+    document.getElementById('split-review').hidden = !enabled || currentAnalysis.items.length < 2;
+    const selected = enabled && ocrReview.selection;
+    document.getElementById('split-controls').hidden = !selected;
+    document.getElementById('split-toggle').textContent = selected ? '分けるのをやめる' : '1枚の写真をレシート別に分ける';
+    document.querySelectorAll('#preview-section .single-photo-action').forEach(btn => { btn.hidden = !!selected; });
+    if (selected) {
+      const btn = document.getElementById('split-save');
+      btn.textContent = '選んだ' + selected.size + '行を1件として端末に保管';
+      btn.disabled = !selected.size || selected.size >= currentAnalysis.items.length;
+    }
+  }
   function renderPreview() {
     if (!currentAnalysis) return;
 
@@ -2431,15 +2659,30 @@
             <select class="item-cat-badge" aria-label="品目の費目" onchange="applyItemCategory(currentAnalysis.items[${idx}],this.value)">${categoryOptions(it.minorCategory === '医療費' ? '医療費' : it.majorCategory)}</select>
             ${it.memo ? `<span style="font-size:0.7rem; color:var(--muted);">${escapeHtml(it.memo)}</span>` : ''}
           </div>
+          ${ocrReview?.data === currentAnalysis ? '<div class="ocr-row-note">' + receiptRowNote(it) + '</div>' : ''}
           ${medicalFields('med-' + idx, it.medicalEntry)}
         </div>
-        <div class="item-price">${formatYen(net)}</div>
+        <button type="button" class="item-price" aria-label="${escapeHtml(it.itemName)}の実払額を修正" onclick="editPreviewPrice(${idx})">${formatYen(net)}</button>
         <button type="button" class="item-sharing-pill ${ruleClass}" onclick="cycleItemSharing(${idx})" title="タップで負担者を切り替え">${ruleLabel}</button>
         <button type="button" class="delete-item-btn" onclick="deleteItem(${idx})" title="削除">✕</button>
       `;
       list.appendChild(row);
+      if (ocrReview?.data === currentAnalysis && ocrReview.selection) {
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = ocrReview.selection.has(it);
+        box.onchange = () => {
+          if (box.checked) ocrReview.selection.add(it);
+          else ocrReview.selection.delete(it);
+          updateSplitControls();
+        };
+        label.append(box, ' このレシートに含める');
+        row.firstElementChild.prepend(label);
+      }
     });
 
+    updateSplitControls();
     updateLiveShares();
     document.getElementById('preview-section').style.display = 'block';
   }
@@ -2455,6 +2698,7 @@
     } else {
       it.sharingRule = '折半 (5:5)';
     }
+    it.individualSharing = true;
     renderPreview();
   }
 
@@ -2481,6 +2725,20 @@
     document.getElementById('live-total-display').textContent = formatYen(total);
     document.getElementById('live-husband-share').textContent = formatYen(hShare);
     document.getElementById('live-wife-share').textContent = formatYen(wShare);
+    updateOcrReview(total);
+  }
+
+  function editPreviewPrice(idx) {
+    const item = currentAnalysis.items[idx];
+    const discount = Number(item.discount) || 0;
+    const raw = prompt('この品目の値引き後の実払額（円）', String(Number(item.amount) + discount));
+    if (raw === null) return;
+    const yen = raw.normalize('NFKC').replace(/,/g,'').trim();
+    if (!/^-?\d+$/.test(yen) || !Number.isSafeInteger(Number(yen)) || !Number.isSafeInteger(Number(yen) - discount)) {
+      alert('円単位の整数を入力してください。'); return;
+    }
+    item.amount = Number(yen) - discount;
+    renderPreview();
   }
 
   function addNewItemRow() {
@@ -2505,11 +2763,20 @@
   function updateItemName(idx, val) {
     if (currentAnalysis && currentAnalysis.items[idx]) {
       currentAnalysis.items[idx].itemName = val;
+      if (ocrReview?.data === currentAnalysis) {
+        const row = document.getElementById('items-list').children[idx];
+        row.querySelector('.ocr-row-note').textContent = receiptRowNote(currentAnalysis.items[idx]);
+        updateLiveShares();
+      }
     }
   }
 
   function deleteItem(idx) {
     if (!currentAnalysis) return;
+    if (ocrReview?.selection) {
+      ocrReview.selection.delete(currentAnalysis.items[idx]);
+      if (currentAnalysis.items.length <= 2) ocrReview.selection = null;
+    }
     currentAnalysis.items.splice(idx, 1);
     renderPreview();
   }
@@ -2542,7 +2809,10 @@
     });
     if (currentAnalysis) {
       currentAnalysis.items.forEach(it => {
-        if (overwriteAll || !it.sharingRule || it.sharingRule === prev) it.sharingRule = rule;
+        if (overwriteAll || (!it.individualSharing && (!it.sharingRule || it.sharingRule === prev))) {
+          it.sharingRule = rule;
+          if (overwriteAll) delete it.individualSharing;
+        }
       });
       renderPreview();
     }
@@ -2561,6 +2831,12 @@
   }
 
   function cancelPreview() {
+    ocrReview = null;
+    singleCapture = null;
+    setPhotoReference(null);
+    document.getElementById('match-badge').textContent = '合計未照合';
+    document.getElementById('match-badge').className = 'match-badge';
+    document.getElementById('omission-warning').style.display = 'none';
     currentAnalysis = null; lastPreview = null;
     document.getElementById('receipt-file-input').value = '';
     document.getElementById('receipt-camera').hidden = false;
@@ -2576,15 +2852,22 @@
   // 登録処理 (isContinuous: 連続撮影フラグ)
   let isSubmitting = false; // 二重送信・連打完全防止フラグ
 
-  async function submitExpenses(isContinuous) {
+  async function submitExpenses(isContinuous, split = false) {
     if (isSubmitting || !currentAnalysis || !currentAnalysis.items.length) return;
     const date = document.getElementById('prev-date').value;
     if (!date) { alert('購入日を入力してください。'); return; }
     isSubmitting = true;
     try {
+      const selected = ocrReview?.selection;
+      if (!!selected !== split) return;
+      if (split && (!selected.size || selected.size >= currentAnalysis.items.length)) return;
+      if ((split || ocrReview?.parts) && ocrReview.endpoint !== getGasEndpointUrl()) throw Error('元の接続先に戻してから分けて保管してください。');
+      const storeName = document.getElementById('prev-store').value.trim();
+      if ((split || ocrReview?.parts) && !storeName) throw Error('このレシートの店舗名を入力してください。');
+      const items = split ? currentAnalysis.items.filter(item => selected.has(item)) : currentAnalysis.items;
       const payload = {
-        items: currentAnalysis.items.map(item => receiptItem(item, date)),
-        date, storeName: document.getElementById('prev-store').value,
+        items: items.map(item => receiptItem(item, date)),
+        date, storeName,
         payer: selectedPayer, paymentMethod: selectedPaymentMethod, expenseType: selectedExpenseType,
         eventTag: document.getElementById('prev-event-tag').value, sharingRule: selectedBaseSharing
       };
@@ -2597,7 +2880,28 @@
         cancelPreview(); return;
       }
       savePaymentMethodHistory(selectedPaymentMethod);
+      if (reviewingPhoto && photoBatch.endpoint !== getGasEndpointUrl()) throw Error('接続先が変わりました。元に戻してから保管してください。');
       holdReceipt(payload);
+      if (split) {
+        ocrReview.parts++;
+        ocrReview.heldTotal += items.reduce((sum, it) => sum + Number(it.amount) + Number(it.discount || 0), 0);
+        currentAnalysis.items = currentAnalysis.items.filter(item => !selected.has(item));
+        ocrReview.selection = null;
+        document.getElementById('prev-store').value = '';
+        document.getElementById('prev-date').value = '';
+        document.getElementById('prev-event-tag').value = '';
+        setExpenseType('日常費');
+        baseSharingMode = 'payer';
+        for (const item of currentAnalysis.items) {
+          if (!item.individualSharing) delete item.sharingRule;
+        }
+        applyBaseSharing(ownSharingRule(selectedPayer), false);
+        showToast('1件を端末に保管しました。残りの店舗と日付を確認してください。');
+        document.getElementById('prev-store').focus();
+        return;
+      }
+      if (reviewingPhoto) { finishPhoto('held'); return; }
+      if (singleCapture?.read) showReceiptTiming(1, singleCapture.start, singleCapture.read, performance.now());
       cancelPreview();
       if (isContinuous) {
         showToast('この端末に保管しました。');
