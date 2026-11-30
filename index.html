@@ -2350,6 +2350,7 @@
     currentAnalysis = res.data;
 
     ocrReview = {data: res.data, discrepancy: res.discrepancyType, heldTotal:0, parts:0, selection:null, endpoint:getGasEndpointUrl()};
+    prepareReceiptCategories(currentAnalysis.items, res.receiptJevReady === true);
     setPhotoReference(reviewingPhoto ? reviewingPhoto.file : singleCapture?.file);
     if (!reviewingPhoto && singleCapture) {
       singleCapture.read = performance.now();
@@ -2594,7 +2595,7 @@
     if (!ocrReview || currentAnalysis !== ocrReview.data) return;
     const target = currentAnalysis.totalAmount;
     const hasTotal = target !== null && target !== undefined && String(target).trim() !== '' && Number.isSafeInteger(Number(target)) && Number(target) > 0;
-    const noted = currentAnalysis.items.filter(it => receiptRowNote(it)).length;
+    const noted = currentAnalysis.items.filter(it => receiptRowNote(it) || (!it.majorCategory && receiptHints.has(it))).length;
     const badge = document.getElementById('match-badge');
     const warn = document.getElementById('omission-warning');
     const delta = hasTotal ? total + ocrReview.heldTotal - Number(target) : null;
@@ -2656,10 +2657,11 @@
         <div>
           <input type="text" class="item-name-input" value="${escapeHtml(it.itemName)}" onchange="updateItemName(${idx}, this.value)">
           <div style="display: flex; gap: 4px; align-items: center; margin-top: 2px;">
-            <select class="item-cat-badge" aria-label="品目の費目" onchange="applyItemCategory(currentAnalysis.items[${idx}],this.value)">${categoryOptions(it.minorCategory === '医療費' ? '医療費' : it.majorCategory)}</select>
+            <select class="item-cat-badge" aria-label="品目の費目" onchange="chooseReceiptCategory(${idx},this.value)">${categoryOptions(it.minorCategory === '医療費' ? '医療費' : it.majorCategory)}</select>
             ${it.memo ? `<span style="font-size:0.7rem; color:var(--muted);">${escapeHtml(it.memo)}</span>` : ''}
           </div>
           ${ocrReview?.data === currentAnalysis ? '<div class="ocr-row-note">' + receiptRowNote(it) + '</div>' : ''}
+          ${receiptHints.has(it) ? '<div class="ocr-row-note receipt-category-note">' + escapeHtml(receiptHints.get(it)) + '</div>' : ''}
           ${medicalFields('med-' + idx, it.medicalEntry)}
         </div>
         <button type="button" class="item-price" aria-label="${escapeHtml(it.itemName)}の実払額を修正" onclick="editPreviewPrice(${idx})">${formatYen(net)}</button>
@@ -2762,8 +2764,17 @@
 
   function updateItemName(idx, val) {
     if (currentAnalysis && currentAnalysis.items[idx]) {
-      currentAnalysis.items[idx].itemName = val;
+      const item = currentAnalysis.items[idx];
+      if (val === item.itemName) return;
+      item.itemName = val;
       if (ocrReview?.data === currentAnalysis) {
+        if (!receiptChoices.has(item)) {
+          const hadHint = receiptHints.delete(item);
+          if (hadHint) applyItemCategory(item, '');
+          prepareReceiptCategories([item], false);
+          renderPreview();
+          return;
+        }
         const row = document.getElementById('items-list').children[idx];
         row.querySelector('.ocr-row-note').textContent = receiptRowNote(currentAnalysis.items[idx]);
         updateLiveShares();
@@ -2914,6 +2925,118 @@
   }
 
   const expenseCategories = ['食費', '日用品', '交通費', '娯楽', '特別費', '医療費', 'その他'];
+  // 一般名だけで評価したJevの判定を同じ端末で再利用する。個人の購入履歴は含まない。
+  const receiptClasses = new Map();
+  for (const [category, names] of [
+    ['食費', 'しめじ|はちみつのど飴菓子|ぶなしめじ|クエン酸食用|ゼラチン製菓用|プレーンヨーグルト|レモン果汁|卵|料理用重曹|木綿豆腐|炭酸水|牛乳|玉ねぎ|納豆|絹ごし豆腐|豆乳|重曹製菓用|重曹食品用|食パン|食品用クエン酸|食用クエン酸|食用重曹'],
+    ['日用品', 'お薬ケース|キッチンペーパー|クエン酸ポット洗浄用|クエン酸洗浄用|ピルケース|ラップフィルム|台所スポンジ|台所用洗剤|掃除用重曹|柔軟剤|歯ブラシ|消臭スプレー|牛乳石鹸|薬用せっけん|薬用ハンドソープ|重曹掃除用|重曹クリーナー|食器用洗剤|麦茶ポット用スポンジ'],
+    ['', 'お買得品|かぜ薬|せき止め薬|エタノール|クエン酸|日替品|湿布薬|点眼薬|無水エタノール|特価品|目薬|胃腸薬|解熱鎮痛薬|詰替|重曹|頭痛薬|風邪薬|鼻炎薬']
+  ]) for (const name of names.split('|')) receiptClasses.set(name, category);
+  const receiptHints = new WeakMap();
+  const receiptChoices = new WeakSet();
+  const receiptVersions = new WeakMap();
+  const receiptOriginalCategories = new WeakMap();
+
+  function receiptNameKey(name) {
+    return name.normalize('NFKC').toLowerCase().replace(/\s+/g,'')
+      .replace(/(?:\d+(?:\.\d+)?(?:パック|個|枚|本|錠|包|巻|袋|kg|mg|ml|g|l)(?:[×x]\d+)?)+$/u,'');
+  }
+  function receiptCategoryRoute(item) {
+    if (receiptRowNote(item) || item.minorCategory === '医療費' ||
+        !['食費','日用品','その他','要確認',''].includes(item.majorCategory || '')) return null;
+    const key = receiptNameKey(item.itemName);
+    if (receiptClasses.has(key)) return {category:receiptClasses.get(key)};
+    if (!key || /^(?:(?:部門(?:商品)?|商品コード|コード|バラ売|pbセレクト)[#:-]?)?\d+$/.test(key)) return {category:''};
+    const cat = item.majorCategory;
+    if (cat === 'その他' && /^(?:送料|手数料|レジ袋代|配送料)$/.test(key)) return null;
+    const food = /食用|食品用|調理用|製菓用|飲用|菓子|飲料/;
+    const daily = /洗剤|洗浄|せっけん|石けん|石鹸|消臭|ブラシ|ソープ|歯みがき|歯磨|収納|ケース|ウォッシュ|掃除|清掃|シート|柔軟剤/;
+    // 「～風味の菓子」「～用ストラップ」のように末尾が商品の種類を明示する。
+    if ((cat === '食費' && /(?:味|風味|香り)(?:の)?(?:アイス|グミ|キャンディ|クッキー|菓子)$/.test(key)) ||
+        (cat === '日用品' && /(?:用|収納)(?:ケース|ストラップ|カバー|ポーチ|ホルダー)$/.test(key))) return null;
+    const ambiguous = !cat || cat === 'その他' || cat === '要確認' || /医薬品|医薬部外品|目薬|点眼|胃腸薬|鼻炎薬|鎮痛|錠剤|重曹|クエン酸|用途不明/.test(key)
+      || (cat === '食費' && daily.test(key)) || (cat === '日用品' && food.test(key));
+    if (!ambiguous) return null;
+    const name = item.itemName.normalize('NFKC').trim();
+    // 限定した文字種・長さだけ。病院・処方・連絡先・金額らしい文字列は端末で確認する。
+    const product = /粉末|パウダー|薬|目薬|点眼|錠剤|鎮痛|重曹|クエン酸|ミスト|詰替|洗浄|ソープ|ウォッシュ|飴|グミ|食品|石鹸/;
+    const safe = (food.test(name) || daily.test(name) || product.test(name)) && name.length <= 48 && /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々a-zA-Z0-9 .・ー×()-]+$/u.test(name)
+      && !/\d{5}|\d[-( ]\d{2,}|\d+[,.]?\d*\s*円|病院|クリニック|処方|氏名|患者|住所|会員|電話|番地|支店|担当|様|レシート|password|https?/i.test(name);
+    return safe ? {query:name} : {category:''};
+  }
+  function showReceiptDecision(item, category, reason) {
+    if (category && item.majorCategory === category) return;
+    if (!receiptOriginalCategories.has(item)) {
+      receiptOriginalCategories.set(item,{name:item.itemName,major:item.majorCategory,minor:item.minorCategory});
+    }
+    applyItemCategory(item, category);
+    restoreReceiptMinor(item, category);
+    receiptHints.set(item, reason);
+  }
+  function restoreReceiptMinor(item, category) {
+    const original = receiptOriginalCategories.get(item);
+    if (category && original?.name === item.itemName && original.major === category && original.minor) {
+      item.minorCategory = original.minor;
+    }
+  }
+  function chooseReceiptCategory(index, value) {
+    const item = currentAnalysis.items[index];
+    receiptChoices.add(item);
+    applyItemCategory(item, value);
+    restoreReceiptMinor(item, value);
+    if (value) receiptHints.delete(item);
+    else receiptHints.set(item,'原票に合わせて費目を選んでください。');
+    renderPreview();
+  }
+  function prepareReceiptCategories(items, available) {
+    const entries = [];
+    const names = new Set();
+    for (const item of items) {
+      const version = (receiptVersions.get(item) || 0) + 1;
+      receiptVersions.set(item,version);
+      const route = receiptCategoryRoute(item);
+      if (!route) continue;
+      if (route.query && available && (names.has(route.query) || names.size < 8)) {
+        names.add(route.query);
+        entries.push({item,version,name:route.query});
+      }
+      const cat = route.category || '';
+      const reason = cat ? '一般的な品名と一致した費目です。変更できます。'
+        : '品名だけでは費目を確定できません。原票に合わせて選んでください。';
+      showReceiptDecision(item, cat, reason);
+    }
+    if (entries.length) void fetchReceiptCategories(entries,[...names]);
+  }
+  async function fetchReceiptCategories(entries, names) {
+    const review = ocrReview;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const response = await fetch(review.endpoint,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
+        body:JSON.stringify({action:'jevReceiptCategories',token:getAccessKey(),names}),signal:controller.signal});
+      if (!response.ok) return;
+      const result = await response.json();
+      if (!result.ok || !Array.isArray(result.choices) || result.choices.length !== names.length ||
+          !result.choices.every(v=>['food','daily','review'].includes(v)) || ocrReview !== review ||
+          currentAnalysis !== review.data || getGasEndpointUrl() !== review.endpoint) return;
+      for (const {item,version,name} of entries) {
+        if (receiptVersions.get(item)!==version || receiptChoices.has(item) || !currentAnalysis.items.includes(item)) continue;
+        const choice = result.choices[names.indexOf(name)];
+        if (choice === 'review') continue;
+        const index = currentAnalysis.items.indexOf(item);
+        const row = document.getElementById('items-list').children[index];
+        if (row && (row.querySelector('.item-name-input').value !== item.itemName || row.querySelector('.item-cat-badge') === document.activeElement)) continue;
+        showReceiptDecision(item, choice === 'food' ? '食費' : '日用品', 'Jevの費目候補です。変更できます。');
+        if (row) {
+          row.querySelector('.item-cat-badge').value = item.majorCategory;
+          const note = row.querySelector('.receipt-category-note');
+          if (note) note.textContent = receiptHints.get(item);
+        }
+      }
+      updateLiveShares();
+    } catch { /* 通信待ちの間も費目を選べる。失敗時も未選択のまま。 */ }
+    finally { clearTimeout(timer); }
+  }
   function categoryOptions(value) {
     const options = value && !expenseCategories.includes(value) ? [...expenseCategories, value] : expenseCategories;
     return '<option value="">費目を選択</option>' + options.map(s =>
@@ -2951,7 +3074,7 @@
     rememberMedical(id);
   }
   function receiptItem(item, date) {
-    if (!item.majorCategory) throw Error('品目ごとの費目を選んでください。');
+    if (!item.majorCategory || item.majorCategory === '要確認') throw Error('品目ごとの費目を選んでください。');
     const {itemName, majorCategory, minorCategory, amount, discount, sharingRule, settled} = item;
     let memo = String(item.memo || '').replace(medicalMarker, '').trim();
     const st = item.medicalEntry;
