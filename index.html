@@ -1120,6 +1120,12 @@
   </div>
 
   <!-- デュアル サブアクションエリア (2カラム) -->
+  <section id="receipt-outbox" hidden style="margin:12px 0">
+    <strong id="receipt-outbox-count"></strong>
+    <div id="receipt-review-list"></div>
+    <button type="button" class="btn-block btn-primary" onclick="flushReceipts()">保管分をまとめて同期</button>
+    <small>同期前に閉じてもこのブラウザに残ります。サイトデータを消す前に同期してください。</small>
+  </section>
   <section class="action-panel-dual" id="action-panel">
     <!-- ② 専用Gemで登録（予備・API不使用） -->
     <button type="button" class="action-card-btn btn-gem-sub" onclick="openPasteModal()">
@@ -1243,10 +1249,10 @@
 
     <!-- デュアル登録アクション -->
     <button type="button" class="btn-block btn-next-scan" onclick="submitExpenses(true)">
-      📸 登録して次を登録
+      端末に保管して次を撮る
     </button>
     <button type="button" class="btn-block btn-primary" id="submit-btn" onclick="submitExpenses(false)">
-      ✨ 登録して完了
+      入力を終えて同期
     </button>
     <button type="button" class="btn-block btn-secondary" onclick="cancelPreview()">
       キャンセル
@@ -1332,6 +1338,10 @@
       </div>
     </div>
 
+    <div class="form-group"><label class="form-label" for="manual-category">費目</label>
+      <select id="manual-category" class="input-text" onchange="manualCategory=this.value"></select>
+    </div>
+    <div class="form-group" id="manual-med-fields"></div>
     <!-- 金額入力 -->
     <div class="form-group">
       <label class="form-label">金額（税込）</label>
@@ -1527,6 +1537,9 @@
       <div>
         <label class="form-label">品目・内容</label>
         <input type="text" id="edit-item" class="input-text">
+        <label class="form-label" for="edit-category">費目</label>
+        <select class="input-text" id="edit-category"></select>
+        <div id="edit-med-fields"></div>
       </div>
     </div>
 
@@ -1659,7 +1672,7 @@
   let manualPaymentMethod = '楽天ペイ';
   let manualSharing = '夫 100%';
   let manualSharingMode = 'payer'; // payer: 支払者に追従 / partner: 相手に追従(立替・送金) / fixed: 本人が選択
-  let manualCategory = '交通費';
+  let manualCategory = '';
 
   const DEFAULT_PAYMENT_METHODS = ["楽天ペイ", "PayPay", "クレジットカード", "現金", "電子マネー"];
   let paymentMethodHistory = [];
@@ -1876,6 +1889,7 @@
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        ...(action === 'register' && typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(90000) } : {}),
         body: JSON.stringify(bodyData)
       });
 
@@ -1919,6 +1933,9 @@
   }
 
   window.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('manual-category').innerHTML = categoryOptions('');
+    document.getElementById('manual-med-fields').innerHTML = medicalFields('manual-med');
+    showReceiptQueue();
     loadPaymentMethodHistory();
     renderPaymentMethodChips();
     selectPaymentMethod(paymentMethodHistory[0] || '楽天ペイ');
@@ -2359,11 +2376,16 @@
   }
 
   // プレビュー描画 (HITL)
+  let lastPreview;
   function renderPreview() {
     if (!currentAnalysis) return;
 
-    document.getElementById('prev-store').value = currentAnalysis.storeName || '';
-    document.getElementById('prev-date').value = currentAnalysis.date || '';
+    if (lastPreview !== currentAnalysis) {
+      document.getElementById('prev-store').value = currentAnalysis.storeName || '';
+      document.getElementById('prev-date').value = currentAnalysis.date || '';
+      for (const item of currentAnalysis.items) delete item.medicalEntry;
+      lastPreview = currentAnalysis;
+    }
     document.getElementById('prev-item-count').textContent = currentAnalysis.items.length;
 
     const list = document.getElementById('items-list');
@@ -2384,9 +2406,10 @@
         <div>
           <input type="text" class="item-name-input" value="${escapeHtml(it.itemName)}" onchange="updateItemName(${idx}, this.value)">
           <div style="display: flex; gap: 4px; align-items: center; margin-top: 2px;">
-            <span class="item-cat-badge">${escapeHtml(it.majorCategory || '食費')}</span>
+            <select class="item-cat-badge" aria-label="品目の費目" onchange="applyItemCategory(currentAnalysis.items[${idx}],this.value)">${categoryOptions(it.minorCategory === '医療費' ? '医療費' : it.majorCategory)}</select>
             ${it.memo ? `<span style="font-size:0.7rem; color:var(--muted);">${escapeHtml(it.memo)}</span>` : ''}
           </div>
+          ${medicalFields('med-' + idx, it.medicalEntry)}
         </div>
         <div class="item-price">${formatYen(net)}</div>
         <button type="button" class="item-sharing-pill ${ruleClass}" onclick="cycleItemSharing(${idx})" title="タップで負担者を切り替え">${ruleLabel}</button>
@@ -2449,7 +2472,7 @@
       itemName: name,
       amount: amount,
       discount: 0,
-      majorCategory: '食費',
+      majorCategory: '',
       minorCategory: '',
       memo: '手動追加',
       sharingRule: selectedBaseSharing
@@ -2516,7 +2539,7 @@
   }
 
   function cancelPreview() {
-    currentAnalysis = null;
+    currentAnalysis = null; lastPreview = null;
     document.getElementById('receipt-file-input').value = '';
     document.getElementById('preview-section').style.display = 'none';
     document.getElementById('action-panel').style.display = 'grid';
@@ -2528,69 +2551,194 @@
   // 登録処理 (isContinuous: 連続撮影フラグ)
   let isSubmitting = false; // 二重送信・連打完全防止フラグ
 
-  function submitExpenses(isContinuous) {
-    if (isSubmitting) return;
-
-    if (!currentAnalysis || currentAnalysis.items.length === 0) {
-      alert('登録する品目がありません。');
-      return;
-    }
-
-    const submitBtn = document.getElementById('submit-btn');
+  async function submitExpenses(isContinuous) {
+    if (isSubmitting || !currentAnalysis || !currentAnalysis.items.length) return;
+    const date = document.getElementById('prev-date').value;
+    if (!date) { alert('購入日を入力してください。'); return; }
     isSubmitting = true;
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.textContent = '⏳ 登録処理中...';
-    }
-
-    savePaymentMethodHistory(selectedPaymentMethod);
-
-    const payload = {
-      items: currentAnalysis.items,
-      date: document.getElementById('prev-date').value,
-      storeName: document.getElementById('prev-store').value,
-      payer: selectedPayer,
-      paymentMethod: selectedPaymentMethod,
-      expenseType: selectedExpenseType,
-      eventTag: document.getElementById('prev-event-tag').value,
-      sharingRule: selectedBaseSharing
-    };
-
-    const onComplete = (res) => {
-      isSubmitting = false;
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = '✨ 登録して完了';
+    try {
+      const payload = {
+        items: currentAnalysis.items.map(item => receiptItem(item, date)),
+        date, storeName: document.getElementById('prev-store').value,
+        payer: selectedPayer, paymentMethod: selectedPaymentMethod, expenseType: selectedExpenseType,
+        eventTag: document.getElementById('prev-event-tag').value, sharingRule: selectedBaseSharing
+      };
+      if (!navigator.locks) {
+        if (isContinuous) throw Error('このブラウザは端末保管に対応していません。「入力を終えて同期」で1枚ずつ登録できます。');
+        const result = await callGasApi('register',{payload});
+        if (!result || !result.ok) throw Error('登録結果を元表で確認してください。');
+        if (result.warning) alert(result.warning);
+        if (result.summary) renderSummary(result.summary);
+        cancelPreview(); return;
       }
-      if (res && res.ok) {
-        if (res.warning) {
-          alert('⚠️ ' + res.warning);
-        } else {
-          showToast(`🎉 ${res.count}件を登録しました！`);
-        }
-        cancelPreview();
-        if (res.summary) renderSummary(res.summary);
-
-        if (isContinuous) {
-          setTimeout(() => {
-            document.getElementById('receipt-file-input').click();
-          }, 300);
-        }
+      savePaymentMethodHistory(selectedPaymentMethod);
+      holdReceipt(payload);
+      cancelPreview();
+      if (isContinuous) {
+        showToast('この端末に保管しました。');
+        document.getElementById('receipt-file-input').click();
       } else {
-        alert('登録失敗: ' + (res ? res.error : '不明なエラー'));
+        await flushReceipts();
       }
-    };
+    } catch (e) { alert(e.message || '端末に保管できません。入力内容をご確認ください。'); }
+    finally { isSubmitting = false; }
+  }
 
-    callGasApi('register', { payload: payload })
-    .then(res => {
-      onComplete(res);
-    })
-    .catch(err => {
-      submitBtn.disabled = false;
-      submitBtn.textContent = '✨ 登録して完了';
-      alert('登録通信エラー: ' + err.message);
+  const expenseCategories = ['食費', '日用品', '交通費', '娯楽', '特別費', '医療費', 'その他'];
+  function categoryOptions(value) {
+    const options = value && !expenseCategories.includes(value) ? [...expenseCategories, value] : expenseCategories;
+    return '<option value="">費目を選択</option>' + options.map(s =>
+      '<option' + (value === s ? ' selected' : '') + ' value="' + escapeHtml(s) + '">' + escapeHtml(s) + '</option>').join('');
+  }
+  function applyItemCategory(item, value) {
+    if (value === '医療費') {
+      item.majorCategory = '特別費';
+      item.minorCategory = '医療費';
+    } else {
+      if (item.majorCategory !== value || item.minorCategory === '医療費') item.minorCategory = '';
+      item.majorCategory = value;
+    }
+  }
+  const medicalMarker = /\[家計医療\|(?:保険|対象薬)\|\d{4}-\d{2}\|(?:全額|\d+)\]/g;
+  function medicalFields(id, state = {}) {
+    const kind = state.kind || '';
+    return '<details class="medical-fields"' + (kind ? ' open' : '') + '><summary>医療費の記録（任意）</summary>' +
+      '<label>確認区分<select class="input-text" id="' + id + '-kind" onchange="changeMedical(\'' + id + '\')">' +
+      '<option value="">集計しない</option><option value="保険"' + (kind === '保険' ? ' selected' : '') + '>保険診療の自己負担</option>' +
+      '<option value="対象薬"' + (kind === '対象薬' ? ' selected' : '') + '>レシートに対象表示がある市販薬</option></select></label>' +
+      '<label id="' + id + '-period" ' + (kind === '保険' ? '' : 'hidden') + '>診療月<input class="input-text" type="month" id="' + id + '-month" value="' + escapeHtml(state.month) + '" onchange="rememberMedical(\'' + id + '\')"></label>' +
+      '<label id="' + id + '-portion" ' + (kind ? '' : 'hidden') + '>対象の実払額（円・空欄は品目全額）<input class="input-text" type="number" min="1" step="1" inputmode="numeric" id="' + id + '-amount" value="' + escapeHtml(state.amount) + '" oninput="rememberMedical(\'' + id + '\')"></label></details>';
+  }
+  function medicalState(id) {
+    return Object.fromEntries(['kind','month','amount'].map(key => [key, document.getElementById(id + '-' + key).value]));
+  }
+  function rememberMedical(id) {
+    if (id.startsWith('med-')) currentAnalysis.items[Number(id.slice(4))].medicalEntry = medicalState(id);
+  }
+  function changeMedical(id) {
+    const st = medicalState(id);
+    document.getElementById(id + '-period').hidden = st.kind !== '保険';
+    document.getElementById(id + '-portion').hidden = !st.kind;
+    rememberMedical(id);
+  }
+  function receiptItem(item, date) {
+    if (!item.majorCategory) throw Error('品目ごとの費目を選んでください。');
+    const {itemName, majorCategory, minorCategory, amount, discount, sharingRule, settled} = item;
+    let memo = String(item.memo || '').replace(medicalMarker, '').trim();
+    const st = item.medicalEntry;
+    if (st && st.kind) {
+      const purchaseDate = String(date).match(/^(\d{4})[-/](\d{1,2})[-/]\d{1,2}$/);
+      const month = st.kind === '保険' ? st.month : purchaseDate && purchaseDate[1] + '-' + purchaseDate[2].padStart(2,'0');
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw Error('保険診療は領収書の診療月を選んでください。');
+      const net = Number(amount) + Number(discount || 0);
+      const cost = st.amount === '' ? net : Number(st.amount);
+      if (!Number.isSafeInteger(cost) || cost <= 0 || cost > net) throw Error('対象額は品目の実払額以内の正の整数で入力してください。');
+      memo = ('[家計医療|' + st.kind + '|' + month + '|' + (st.amount === '' ? '全額' : cost) + '] ' + memo).trim();
+    }
+    return {itemName,majorCategory,minorCategory,amount,discount,sharingRule,settled,memo};
+  }
+
+  const receiptPrefix = 'kakeibo.receipt.v1.';
+  function pendingReceipts() {
+    const rows = [];
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(receiptPrefix)) continue;
+      const row = JSON.parse(localStorage.getItem(key));
+      if (!row || !row.payload || !['ready','check'].includes(row.state) || key !== receiptPrefix + row.id) throw Error('端末の保管記録を確認してください。');
+      if (row.endpoint === getGasEndpointUrl()) rows.push(row);
+    }
+    return rows.sort((a,b) => a.time - b.time || a.id.localeCompare(b.id));
+  }
+  function showReceiptQueue() {
+    const box = document.getElementById('receipt-outbox');
+    const list = document.getElementById('receipt-review-list');
+    try {
+      const rows = pendingReceipts();
+      box.hidden = !rows.length;
+      document.getElementById('receipt-outbox-count').textContent = '端末に保管中 ' + rows.length + '枚';
+      list.replaceChildren();
+      for (const row of rows) {
+        const line = document.createElement('div');
+        const total = row.payload.items.reduce((n,it) => n + Number(it.amount) + Number(it.discount || 0),0);
+        const details = document.createElement('details');
+        const title = document.createElement('summary');
+        title.textContent = [row.payload.date,row.payload.storeName,formatYen(total),row.state === 'check' ? '送信結果を要確認' : '未送信'].join(' ・ ');
+        details.appendChild(title);
+        for (const item of row.payload.items) {
+          const itemLine = document.createElement('div');
+          itemLine.textContent = item.itemName + '　' + formatYen(Number(item.amount) + Number(item.discount || 0));
+          details.appendChild(itemLine);
+        }
+        line.appendChild(details);
+        if (row.state === 'check') {
+          for (const [action,title] of [['done','元表で確認済み'],['retry','全行未登録を確認']]) {
+            const button = document.createElement('button');
+            button.type = 'button'; button.className = 'chip-btn'; button.textContent = title;
+            button.onclick = () => reconcileReceipt(row.id, action); line.appendChild(button);
+          }
+        }
+        list.appendChild(line);
+      }
+    } catch (e) {
+      box.hidden = false; list.textContent = '端末の保管状態を読み取れません。';
+    }
+  }
+  function holdReceipt(payload) {
+    const row = {id:crypto.randomUUID(), endpoint:getGasEndpointUrl(), time:Date.now(), state:'ready', payload};
+    localStorage.setItem(receiptPrefix + row.id, JSON.stringify(row));
+    showReceiptQueue();
+  }
+  async function receiptLock(run) {
+    if (!navigator.locks) throw Error('このブラウザでは安全な同期を利用できません。');
+    return navigator.locks.request('kakeibo.receipt-sync', {ifAvailable:true}, async lock => {
+      if (!lock) throw Error('別の画面で同期中です。');
+      return run();
     });
   }
+  async function reconcileReceipt(id, action) {
+    try {
+      await receiptLock(() => {
+        const row = pendingReceipts().find(x=>x.id===id && x.state==='check');
+        if (!row) return;
+        const wording = action === 'retry' ? '全品目が元表に未登録と確認しましたか？ 次回同期の対象に戻します。' : '全品目を元表と突き合わせましたか？ 不足があれば先に補ってください。端末の控えを消します。';
+        if (!confirm(wording)) return;
+        if (action === 'retry') {
+          row.state='ready'; localStorage.setItem(receiptPrefix+id,JSON.stringify(row));
+        } else localStorage.removeItem(receiptPrefix+id);
+      });
+    } catch (e) { alert(e.message); }
+    showReceiptQueue();
+  }
+  async function flushReceipts() {
+    let summary, remainingError = '', synced = 0;
+    try {
+      await receiptLock(async () => {
+        if (!navigator.onLine) throw Error('オフラインです。明細は端末に保管されています。');
+        for (const row of pendingReceipts()) {
+          if (row.state !== 'ready') continue;
+          if (getGasEndpointUrl() !== row.endpoint) break;
+          // 通信より先に保留を永続化。タブ終了や応答喪失では自動再送しない。
+          row.state='check'; localStorage.setItem(receiptPrefix+row.id,JSON.stringify(row));
+          const progress = document.getElementById('receipt-outbox-count');
+          progress.textContent = '同期中… ' + (synced + 1) + '枚目';
+          const result = await callGasApi('register',{payload:row.payload});
+          if (!result || !result.ok || result.warning || result.count !== row.payload.items.length) {
+            remainingError = (result && (result.warning || result.error)) || '登録した件数を確認できません。';
+            break;
+          }
+          localStorage.removeItem(receiptPrefix+row.id);
+          summary = result.summary; synced++;
+        }
+      });
+      if (summary) renderSummary(summary);
+      if (remainingError) alert('元表と照合してください。端末に控えを残しました。\n' + remainingError);
+      else if (synced) showToast(synced + '枚を同期しました。');
+    } catch(e) { alert(e.message); }
+    finally { showReceiptQueue(); }
+  }
+  window.addEventListener('storage', e => {
+    if (!e.key || e.key.startsWith(receiptPrefix) || e.key==='kakeibo_gas_url') showReceiptQueue();
+  });
 
   // クイック手動入力モーダルロジック
   function openManualModal() {
@@ -2628,6 +2776,7 @@
       document.getElementById('manual-item').value = '立替金';
       manualCategory = 'その他';
     }
+    document.getElementById('manual-category').value = manualCategory;
     // 立替・送金は相手のための支出なので相手100%。ほかの定型は支払った人の負担に戻す
     if (type === 'transfer') {
       manualSharingMode = 'partner';
@@ -2671,6 +2820,7 @@
       return;
     }
 
+    if (!manualCategory) { alert('費目を選んでください。'); return; }
     const btn = document.getElementById('manual-submit-btn');
     isSubmitting = true;
     if (btn) {
@@ -2704,6 +2854,13 @@
       ]
     };
 
+    try {
+      applyItemCategory(payload.items[0], manualCategory);
+      payload.items[0].medicalEntry = medicalState('manual-med');
+      payload.items = [receiptItem(payload.items[0], payload.date)];
+    } catch (e) {
+      isSubmitting = false; btn.disabled = false; btn.textContent = '手動入力で登録する'; alert(e.message); return;
+    }
     callGasApi('register', { payload: payload })
     .then(res => {
       isSubmitting = false;
@@ -2714,6 +2871,10 @@
       if (res && res.ok) {
         document.getElementById('manual-modal').style.display = 'none';
         document.getElementById('manual-amount').value = '';
+        document.getElementById('manual-med-fields').innerHTML = medicalFields('manual-med');
+        document.getElementById('manual-category').value = manualCategory = '';
+        document.getElementById('manual-item').value = '';
+        document.getElementById('manual-store').value = '';
         if (res.warning) {
           alert('⚠️ ' + res.warning);
         } else {
@@ -2952,6 +3113,11 @@
       return;
     }
     currentEditingRow = it;
+    const category = it.minorCategory === '医療費' ? '医療費' : it.majorCategory;
+    document.getElementById('edit-category').innerHTML = categoryOptions(category);
+    const oldTag = String(it.memo || '').match(/^\[家計医療\|(保険|対象薬)\|(\d{4}-\d{2})\|(全額|\d+)\]/);
+    const state = oldTag ? {kind:oldTag[1], month:oldTag[2], amount:oldTag[3]==='全額' ? '' : oldTag[3]} : {};
+    document.getElementById('edit-med-fields').innerHTML = typeof it.memo === 'string' ? medicalFields('edit-med',state) : '';
 
     document.getElementById('edit-amount').value = it.amount || 0;
     document.getElementById('edit-date').value = it.date || UtilitiesDateToday();
@@ -3039,6 +3205,24 @@
       settled: editSettledState
     };
 
+    try {
+      const before = currentEditingRow;
+      const selected = document.getElementById('edit-category').value;
+      if (selected && selected !== (before.minorCategory === '医療費' ? '医療費' : before.majorCategory)) {
+        const updated = {majorCategory:before.majorCategory, minorCategory:before.minorCategory};
+        applyItemCategory(updated, selected);
+        Object.assign(reqPayload,updated);
+      }
+      if (document.getElementById('edit-med-kind')) {
+        const state = medicalState('edit-med');
+        if (state.kind || /^\[家計医療\|/.test(before.memo)) {
+          const updated = receiptItem({majorCategory:'その他',amount:newAmt,memo:before.memo,medicalEntry:state},reqPayload.date);
+          if (updated.memo !== before.memo) reqPayload.memo = updated.memo;
+        }
+      }
+    } catch(e) {
+      isSubmitting = false; saveBtn.disabled = false; saveBtn.textContent = '変更を保存'; alert(e.message); return;
+    }
     callGasApi('updateRow', { payload: reqPayload })
     .then(res => {
       isSubmitting = false;
