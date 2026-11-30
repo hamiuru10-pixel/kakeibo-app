@@ -672,6 +672,19 @@
     .delete-item-btn:hover {
       color: var(--danger);
     }
+    @media (max-width: 560px) {
+      .item-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+      .item-row > div:first-child { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+      .item-row .item-price { text-align: left; }
+      .item-row .item-cat-badge, .item-row .item-sharing-pill, .item-row .delete-item-btn {
+        min-height: 44px;
+        min-width: 44px;
+      }
+      .item-row .item-cat-badge { font-size: 1rem; max-width: 100%; }
+      .medical-fields summary { padding: 10px 0; }
+      .medical-fields label:not([hidden]) { display: block; margin: 6px 0; }
+      .medical-fields .input-text { min-width: 0; width: 100%; max-width: 100%; }
+    }
 
     /* リアルタイム負担内訳バー */
     .live-share-bar {
@@ -1095,7 +1108,7 @@
   </button>
 
   <!-- ① メインアクション: アプリ内カメラでレシート撮影 -->
-  <section style="margin-bottom: 12px;">
+  <section id="receipt-camera" style="margin-bottom: 12px;">
     <label class="btn-hero-camera" for="receipt-file-input">
       <div class="camera-hero-icon">📷</div>
       <div class="camera-hero-text">
@@ -2043,6 +2056,7 @@
     const file = event.target.files[0];
     if (!file) return;
 
+    document.getElementById('receipt-camera').hidden = true;
     document.getElementById('action-panel').style.display = 'none';
     document.getElementById('preview-section').style.display = 'none';
     document.getElementById('loading-overlay').style.display = 'flex';
@@ -2050,8 +2064,12 @@
     if (subtext) subtext.textContent = '画像を最適化して解析準備中...';
 
     const reader = new FileReader();
+    const unreadable = () => handleAnalysisError('この写真を読み込めませんでした。撮り直すか、別の写真を選んでください。');
+    reader.onerror = unreadable;
+    reader.onabort = unreadable;
     reader.onload = (e) => {
       const img = new Image();
+      img.onerror = unreadable;
       img.onload = () => {
         currentRawImage = img;
         // 最適化圧縮: 幅 850px, 品質 0.65 (約150KB〜250KB・Safari高速安定)
@@ -2133,13 +2151,13 @@
   }
 
   function handleAnalysisSuccess(res) {
-    document.getElementById('loading-overlay').style.display = 'none';
     if (!res || !res.ok) {
-      alert('解析失敗: ' + (res ? res.error : '不明なエラー'));
-      document.getElementById('action-panel').style.display = 'grid';
+      handleAnalysisError(res ? res.error : '不明なエラー');
       return;
     }
 
+    currentRawImage = null;
+    document.getElementById('loading-overlay').style.display = 'none';
     currentAnalysis = res.data;
 
     const warnBanner = document.getElementById('omission-warning');
@@ -2158,6 +2176,9 @@
   }
 
   function handleAnalysisError(err) {
+    currentRawImage = null;
+    document.getElementById('receipt-file-input').value = '';
+    document.getElementById('receipt-camera').hidden = false;
     document.getElementById('loading-overlay').style.display = 'none';
     document.getElementById('action-panel').style.display = 'grid';
     alert('エラーが発生しました: ' + err);
@@ -2380,6 +2401,7 @@
   function renderPreview() {
     if (!currentAnalysis) return;
 
+    document.getElementById('receipt-camera').hidden = true;
     if (lastPreview !== currentAnalysis) {
       document.getElementById('prev-store').value = currentAnalysis.storeName || '';
       document.getElementById('prev-date').value = currentAnalysis.date || '';
@@ -2541,6 +2563,9 @@
   function cancelPreview() {
     currentAnalysis = null; lastPreview = null;
     document.getElementById('receipt-file-input').value = '';
+    document.getElementById('receipt-camera').hidden = false;
+    document.getElementById('prev-event-tag').value = '';
+    setExpenseType('日常費');
     document.getElementById('preview-section').style.display = 'none';
     document.getElementById('action-panel').style.display = 'grid';
     // 次のレシートは既定（支払った人が負担）に戻す
