@@ -403,7 +403,7 @@
     #batch-photo-list li { margin: 4px 0; overflow-wrap: anywhere; }
     .ocr-row-note { color: var(--warning-ink); font-size: .85rem; }
     button.item-price { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; min-height: 44px; cursor: pointer; }
-    .batch-active #receipt-camera, .batch-active #action-panel, .batch-active #amazon-entry,
+    .batch-active #receipt-camera, .batch-active #action-panel, .batch-active #amazon-entry, .batch-active #recurring-entry,
     .batch-active #clipboard-detect-banner, .batch-active #preview-section .single-photo-action,
     body:not(.batch-active) .batch-photo-action { display: none !important; }
 
@@ -1177,7 +1177,13 @@
   <!-- Amazon の注文メールから登録 -->
   <button type="button" id="amazon-entry" class="breakdown-open-btn" onclick="openAmazonModal()">
     📦 Amazonの注文から登録
-    <small>注文確認メール（夫のGmail）から品名と金額を読み取り、下見してから登録します</small>
+    <small>注文確認メール（夫のGmail）から未登録の注文だけを読み取り、下見してから登録します</small>
+  </button>
+
+  <!-- 定期支出（家賃・固定費）の管理と今月分登録 -->
+  <button type="button" id="recurring-entry" class="breakdown-open-btn" onclick="openRecurringModal()" style="margin-top: 8px;">
+    📅 定期支出（家賃・固定費）
+    <small>毎月決まって発生する家賃・光熱費・サブスクを管理し、自動または手動で登録します</small>
   </button>
 
   <!-- ローディング表示 -->
@@ -1530,12 +1536,128 @@
       <button type="button" class="delete-item-btn" onclick="closeAmazonModal()">✕</button>
     </div>
     <div class="bd-note" style="margin-top: 0;">
-      直近60日の注文確認メールから読み取りました。登録したい注文の「下見して登録」を押すと、レシートと同じ下見の画面になります。品目ごとに負担を変えたり、要らない品目を消したりしてから登録できます。
+      直近60日の注文確認メールから<strong>未登録の注文だけ</strong>を表示します（登録済み・端末保管中・スキップ済みは自動除外）。家計簿に入れない注文は「今後スキップ」を押すと次回から拾いません。
     </div>
-    <div class="unsettled-list-container" id="amazon-order-list" style="max-height: 60vh;">
+    <div id="amazon-hidden-note" class="bd-note" style="display:none; margin-top: 4px; background: #f3f4f6;"></div>
+    <details id="amazon-skipped-drawer" style="display:none; margin: 6px 0; font-size: 0.82rem; border: 1px solid #e5e7eb; border-radius: 8px; padding: 6px 10px;">
+      <summary style="cursor:pointer; font-weight:600;">スキップ済みの注文番号を確認・解除</summary>
+      <div id="amazon-skipped-list" style="margin-top:6px; display:grid; gap:4px;"></div>
+    </details>
+    <div class="unsettled-list-container" id="amazon-order-list" style="max-height: 55vh;">
       <div class="bd-empty">読み込み中...</div>
     </div>
     <button type="button" class="btn-block btn-secondary" onclick="closeAmazonModal()">
+      閉じる
+    </button>
+  </div>
+</div>
+
+<!-- ⑦ 定期支出（家賃・固定費）の管理 -->
+<div class="modal-backdrop" id="recurring-modal" onclick="closeRecurringModal(event)">
+  <div class="modal-content" onclick="event.stopPropagation()">
+    <div class="preview-header">
+      <div class="preview-title">
+        <span>📅</span> 定期支出（家賃・固定費）
+      </div>
+      <button type="button" class="delete-item-btn" onclick="closeRecurringModal()">✕</button>
+    </div>
+    <div class="bd-note" style="margin-top: 0;">
+      毎月決まって発生する家賃・固定費を登録しておくと、指定日に自動で支出明細へ入ります（同じ月に二重登録されません）。
+    </div>
+    <div id="rec-conflict-note" class="bd-note" style="display:none; margin-top: 6px; background: #fef3c7; border: 1px solid #f59e0b; color: #92400e;"></div>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin: 10px 0;">
+      <button type="button" class="btn-block btn-primary" style="flex:1; min-width: 180px; margin:0;" onclick="runRecurringNow()">今月分の定期支出を登録</button>
+      <label style="font-size:0.8rem; display:flex; align-items:center; gap:4px; cursor:pointer;">
+        <input type="checkbox" id="rec-include-upcoming"> 発生日前の分も前倒し
+      </label>
+    </div>
+    <div class="unsettled-list-container" id="recurring-list" style="max-height: 34vh;">
+      <div class="bd-empty">読み込み中...</div>
+    </div>
+    <details id="rec-form-wrap" style="margin: 12px 0; border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px;">
+      <summary style="font-weight:700; cursor:pointer;" id="rec-form-title">＋ 新しい定期支出を追加</summary>
+      <div style="display:grid; gap:8px; margin-top:10px;">
+        <input type="hidden" id="rec-id" value="">
+        <input type="hidden" id="rec-enabled" value="true">
+        <input type="hidden" id="rec-expected-digest" value="">
+        <div>
+          <label style="font-size:0.78rem; font-weight:600;">品目名（例：家賃・駐車場代）</label>
+          <input type="text" id="rec-item-name" class="form-input" placeholder="家賃" maxlength="100">
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">金額（円・整数）</label>
+            <input type="number" id="rec-amount" class="form-input" placeholder="85000" min="1" step="1">
+          </div>
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">毎月何日（1〜28 / 月末）</label>
+            <input type="text" id="rec-day" class="form-input" value="27" placeholder="27 または 月末">
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">支払先・店舗名</label>
+            <input type="text" id="rec-store" class="form-input" placeholder="管理会社など">
+          </div>
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">大項目</label>
+            <select id="rec-major" class="form-input">
+              <option value="その他">その他（家賃・固定費）</option>
+              <option value="食費">食費</option>
+              <option value="日用品">日用品</option>
+              <option value="交通費">交通費</option>
+              <option value="娯楽">娯楽</option>
+              <option value="特別費">特別費</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">中項目（任意）</label>
+            <input type="text" id="rec-minor" class="form-input" placeholder="住居費など">
+          </div>
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">支出区分</label>
+            <select id="rec-expense-type" class="form-input">
+              <option value="日常費">日常費</option>
+              <option value="特別費">特別費</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">支払者</label>
+            <select id="rec-payer" class="form-input">
+              <option value="夫">夫</option>
+              <option value="妻">妻</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">負担ルール</label>
+            <select id="rec-sharing" class="form-input">
+              <option value="折半 (5:5)">折半 (5:5)</option>
+              <option value="夫 100%">夫 100%</option>
+              <option value="妻 100%">妻 100%</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">支払手段</label>
+            <input type="text" id="rec-method" class="form-input" value="口座振替" placeholder="口座振替 / クレカ等">
+          </div>
+          <div>
+            <label style="font-size:0.78rem; font-weight:600;">メモ（任意）</label>
+            <input type="text" id="rec-memo" class="form-input" placeholder="">
+          </div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn-block btn-primary" style="flex:1; margin:0;" onclick="submitRecurringForm()">保存する</button>
+          <button type="button" class="btn-block btn-secondary" style="width:auto; margin:0; padding:0 14px;" onclick="resetRecurringForm()">クリア</button>
+        </div>
+      </div>
+    </details>
+    <button type="button" class="btn-block btn-secondary" onclick="closeRecurringModal()">
       閉じる
     </button>
   </div>
@@ -3123,7 +3245,7 @@
         }
         line.appendChild(details);
         if (row.state === 'check') {
-          for (const [action,title] of [['done','元表で確認済み'],['retry','全行未登録を確認']]) {
+          for (const [action,title] of [['done','元表で確認済み'],['retry','同じ明細を再同期']]) {
             const button = document.createElement('button');
             button.type = 'button'; button.className = 'chip-btn'; button.textContent = title;
             button.onclick = () => reconcileReceipt(row.id, action); line.appendChild(button);
@@ -3152,7 +3274,7 @@
       await receiptLock(() => {
         const row = pendingReceipts().find(x=>x.id===id && x.state==='check');
         if (!row) return;
-        const wording = action === 'retry' ? '全品目が元表に未登録と確認しましたか？ 次回同期の対象に戻します。' : '全品目を元表と突き合わせましたか？ 不足があれば先に補ってください。端末の控えを消します。';
+        const wording = action === 'retry' ? '保管した同じ明細を再同期しますか？ 同じ日付・店舗・品目・金額等が全て一致する別購入は区別できません。控えを編集せず再送します。' : '全品目を元表と突き合わせましたか？ 不足があれば先に補ってください。端末の控えを消します。';
         if (!confirm(wording)) return;
         if (action === 'retry') {
           row.state='ready'; localStorage.setItem(receiptPrefix+id,JSON.stringify(row));
@@ -3161,6 +3283,24 @@
     } catch (e) { alert(e.message); }
     showReceiptQueue();
   }
+  // v2 batchImportの全A:P署名と件数照合を使う。再送は利用者の操作に限る。
+  function receiptImportRows(payload) {
+    if (!payload.date || !Array.isArray(payload.items) || !payload.items.length) throw Error('日付と品目を確認してください。');
+    let payer = payload.payer || '夫', method = payload.paymentMethod || '楽天ペイ';
+    const match = payer.match(/^(夫|妻)(?:（|\()(.*)(?:）|\))$/);
+    if (match) { payer = match[1]; if (!payload.paymentMethod) method = match[2]; }
+    return payload.items.map(it => {
+      const amount = Number(it.amount) || 0, discount = Number(it.discount) || 0;
+      const net = amount + discount, rule = it.sharingRule || payload.sharingRule || '折半 (5:5)';
+      const husband = rule === '夫 100%' ? net : rule === '妻 100%' ? 0 : Math.round(net / 2);
+      const settled = it.settled !== undefined ? Boolean(it.settled)
+        : (rule === '夫 100%' && payer.startsWith('夫')) || (rule === '妻 100%' && payer.startsWith('妻'));
+      return [payload.date,payload.storeName || '',it.majorCategory || '食費',it.minorCategory || '',
+        String(it.itemName || '').trim(),amount,discount,payer,method,it.memo || '',net,
+        payload.expenseType || '日常費',payload.eventTag || '',rule,husband,net - husband,settled];
+    });
+  }
+
   async function flushReceipts() {
     let summary, remainingError = '', synced = 0;
     try {
@@ -3173,8 +3313,13 @@
           row.state='check'; localStorage.setItem(receiptPrefix+row.id,JSON.stringify(row));
           const progress = document.getElementById('receipt-outbox-count');
           progress.textContent = '同期中… ' + (synced + 1) + '枚目';
-          const result = await callGasApi('register',{payload:row.payload});
-          if (!result || !result.ok || result.warning || result.count !== row.payload.items.length) {
+          const rows = receiptImportRows(row.payload);
+          const result = await callGasApi('batchImport',{rows});
+          // v2 HTTPはskippedCountを返さない。okなら全入力が既存照合または保存済み。
+          if (!result || !result.ok || result.warning || !Number.isInteger(result.count) ||
+              result.count < 0 || result.count > rows.length ||
+              (result.count === 0 ? result.startRow !== null : !Number.isInteger(result.startRow) || result.startRow < 2) ||
+              (result.skippedCount !== undefined && (!Number.isInteger(result.skippedCount) || result.skippedCount < 0 || result.count + result.skippedCount !== rows.length))) {
             remainingError = (result && (result.warning || result.error)) || '登録した件数を確認できません。';
             break;
           }
@@ -3764,6 +3909,38 @@
   // ⑥ Amazon の注文メールから登録（下見の画面はレシートと共通）
   // =========================================================================
   let amazonOrders = [];
+  let amazonHiddenMeta = { imported: 0, pending: 0, skipped: 0, allSkippedOrders: [] };
+  const amazonSkipInFlight = new Set();
+  let amazonLoadSeq = 0;
+
+  function extractClientAmazonOrderNumbers(text) {
+    const out = [];
+    const s = String(text || '');
+    const re = /(?:^|[^0-9-])(\d{3}-\d{7}-\d{7})(?![0-9-])/g;
+    let m;
+    while ((m = re.exec(s)) !== null) out.push(m[1]);
+    return out;
+  }
+
+  // 端末控えが破損している場合は例外を握り潰さず ok:false を返して一覧表示を安全停止する
+  function pendingAmazonOrderNumbers() {
+    const set = new Set();
+    try {
+      const rows = (typeof pendingReceipts === 'function') ? pendingReceipts() : [];
+      for (const row of rows) {
+        const items = (row && row.payload && Array.isArray(row.payload.items)) ? row.payload.items : [];
+        for (const it of items) {
+          extractClientAmazonOrderNumbers((it && it.memo) || '').forEach(no => set.add(no));
+        }
+      }
+      return { ok: true, set: set };
+    } catch (err) {
+      return {
+        ok: false,
+        error: '端末に保管中のレシート控えを読み取れないため、二重登録防止のため一覧表示を停止しました。先に端末の保管記録を確認してください。'
+      };
+    }
+  }
 
   function openAmazonModal() {
     document.getElementById('amazon-modal').style.display = 'flex';
@@ -3776,36 +3953,660 @@
   }
 
   async function loadAmazonOrders() {
+    const mySeq = ++amazonLoadSeq;
     const listEl = document.getElementById('amazon-order-list');
+    const noteEl = document.getElementById('amazon-hidden-note');
+    const drawerEl = document.getElementById('amazon-skipped-drawer');
+    if (noteEl) noteEl.style.display = 'none';
+    if (drawerEl) drawerEl.style.display = 'none';
+
+    const pendingCheck = pendingAmazonOrderNumbers();
+    if (!pendingCheck.ok) {
+      amazonOrders = [];
+      amazonHiddenMeta = { imported: 0, pending: 0, skipped: 0, allSkippedOrders: [] };
+      listEl.innerHTML = `<div class="bd-empty">${escapeHtml(pendingCheck.error)}</div>`;
+      return;
+    }
+
     listEl.innerHTML = '<div class="bd-empty">注文確認メールを読んでいます...</div>';
-    const res = await callGasApi('amazonOrders', { days: 60 });
+    let res;
+    try {
+      res = await callGasApi('amazonOrders', { days: 60 });
+    } catch (err) {
+      if (mySeq !== amazonLoadSeq) return;
+      amazonOrders = [];
+      amazonHiddenMeta = { imported: 0, pending: 0, skipped: 0, allSkippedOrders: [] };
+      listEl.innerHTML = `<div class="bd-empty">${escapeHtml((err && err.message) || '通信に失敗しました')}</div>`;
+      return;
+    }
+    if (mySeq !== amazonLoadSeq) return;
     if (!res || !res.ok) {
+      amazonOrders = [];
+      amazonHiddenMeta = { imported: 0, pending: 0, skipped: 0, allSkippedOrders: [] };
       listEl.innerHTML = `<div class="bd-empty">${escapeHtml((res && res.error) || '読み込めませんでした')}</div>`;
       return;
     }
-    amazonOrders = res.orders || [];
+
+    const pendingRecheck = pendingAmazonOrderNumbers();
+    if (!pendingRecheck.ok) {
+      amazonOrders = [];
+      amazonHiddenMeta = { imported: 0, pending: 0, skipped: 0, allSkippedOrders: [] };
+      listEl.innerHTML = `<div class="bd-empty">${escapeHtml(pendingRecheck.error)}</div>`;
+      return;
+    }
+
+    const rawOrders = res.orders || [];
+    const localPending = pendingRecheck.set;
+    let clientImported = 0;
+    let clientSkipped = 0;
+    let clientPending = 0;
+    const visible = [];
+    const knownSkippedSet = new Set(
+      Array.isArray(res.allSkippedOrders) ? res.allSkippedOrders :
+      (Array.isArray(res.skippedManualOrders) ? res.skippedManualOrders : [])
+    );
+    for (const o of rawOrders) {
+      if (o.imported) { clientImported++; continue; }
+      if (o.skipped || knownSkippedSet.has(o.orderNumber)) { clientSkipped++; continue; }
+      if (localPending.has(o.orderNumber)) { clientPending++; continue; }
+      visible.push(o);
+    }
+    amazonOrders = visible;
+    amazonHiddenMeta = {
+      imported: (Number(res.skippedImportedCount) || 0) + clientImported,
+      pending: clientPending,
+      skipped: (Number(res.skippedManualCount) || 0) + clientSkipped,
+      allSkippedOrders: Array.from(knownSkippedSet).filter(no => /^\d{3}-\d{7}-\d{7}$/.test(String(no || '')))
+    };
     renderAmazonOrders();
   }
 
   function renderAmazonOrders() {
     const listEl = document.getElementById('amazon-order-list');
+    const noteEl = document.getElementById('amazon-hidden-note');
+    const drawerEl = document.getElementById('amazon-skipped-drawer');
+    const skippedListEl = document.getElementById('amazon-skipped-list');
+    const hiddenParts = [];
+    if (amazonHiddenMeta.imported > 0) hiddenParts.push(`登録済み ${amazonHiddenMeta.imported}件`);
+    if (amazonHiddenMeta.pending > 0) hiddenParts.push(`端末保管中 ${amazonHiddenMeta.pending}件`);
+    if (amazonHiddenMeta.skipped > 0) hiddenParts.push(`スキップ済み ${amazonHiddenMeta.skipped}件`);
+    if (noteEl) {
+      if (hiddenParts.length > 0) {
+        noteEl.textContent = `${hiddenParts.join('・')} は一覧から除外しています`;
+        noteEl.style.display = 'block';
+      } else {
+        noteEl.style.display = 'none';
+      }
+    }
+    if (drawerEl && skippedListEl) {
+      if (!skippedListEl._unskipBound && typeof skippedListEl.addEventListener === 'function') {
+        skippedListEl._unskipBound = true;
+        skippedListEl.addEventListener('click', function(ev) {
+          const t = ev && ev.target;
+          const btn = (t && typeof t.closest === 'function') ? t.closest('[data-unskip-order]') : (t && t.getAttribute && t.getAttribute('data-unskip-order') ? t : null);
+          if (btn) unskipAmazonOrderFromModal(btn.getAttribute('data-unskip-order'));
+        });
+      }
+      const sk = (amazonHiddenMeta.allSkippedOrders || []).filter(no => /^\d{3}-\d{7}-\d{7}$/.test(String(no || '')));
+      if (sk.length > 0) {
+        drawerEl.style.display = 'block';
+        skippedListEl.innerHTML = sk.map(no =>
+          `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">` +
+          `<code>${escapeHtml(no)}</code>` +
+          `<button type="button" class="chip-btn" data-unskip-order="${escapeHtml(no)}">戻す</button>` +
+          `</div>`
+        ).join('');
+      } else {
+        drawerEl.style.display = 'none';
+        skippedListEl.innerHTML = '';
+      }
+    }
+    if (listEl && !listEl._amzBound && typeof listEl.addEventListener === 'function') {
+      listEl._amzBound = true;
+      listEl.addEventListener('click', function(ev) {
+        const t = ev && ev.target;
+        const skipBtn = (t && typeof t.closest === 'function') ? t.closest('[data-skip-order]') : (t && t.getAttribute && t.getAttribute('data-skip-order') ? t : null);
+        if (skipBtn) { skipAmazonOrder(skipBtn.getAttribute('data-skip-order')); return; }
+        const impBtn = (t && typeof t.closest === 'function') ? t.closest('[data-import-order]') : (t && t.getAttribute && t.getAttribute('data-import-order') ? t : null);
+        if (impBtn) { startAmazonImport(impBtn.getAttribute('data-import-order')); }
+      });
+    }
     if (amazonOrders.length === 0) {
-      listEl.innerHTML = '<div class="bd-empty">直近60日の注文確認メールはありませんでした</div>';
+      const suffix = hiddenParts.length ? `（${hiddenParts.join('・')}を除外済み）` : '';
+      listEl.innerHTML = `<div class="bd-empty">未登録の Amazon 注文はありません${escapeHtml(suffix)}</div>`;
       return;
     }
-    listEl.innerHTML = amazonOrders.map((o, idx) => {
+    listEl.innerHTML = amazonOrders.map((o) => {
       const names = o.items.map(it => it.name.slice(0, 28) + (it.name.length > 28 ? '…' : '') + (it.quantity > 1 ? ` ×${it.quantity}` : '')).join(' ／ ');
       const badges = [];
-      if (o.imported) badges.push('<span class="amz-badge done">✅ 登録済み</span>');
       if (o.furusato) badges.push('<span class="amz-badge warn">🎁 ふるさと納税の返礼品らしい</span>');
       if (o.total !== o.itemsSum) badges.push(`<span class="amz-badge warn">💳 支払額 ${formatYen(o.total)}（ポイント・割引・送料など）</span>`);
-      return `<div class="amz-order${o.imported ? ' is-imported' : ''}">
+      const busy = amazonSkipInFlight.has(o.orderNumber);
+      return `<div class="amz-order">
         <div class="amz-order-head"><span class="amz-order-date">${escapeHtml(o.date)}　注文 ${escapeHtml(o.orderNumber)}</span><span class="amz-order-total">${formatYen(o.itemsSum)}</span></div>
         <div class="amz-order-items">${escapeHtml(names)}</div>
         ${badges.length ? `<div class="amz-badges">${badges.join('')}</div>` : ''}
-        <button type="button" onclick="startAmazonImport(${idx})">${o.imported ? 'もう一度下見する' : '下見して登録'}</button>
+        <div style="display:flex; gap:8px; margin-top:6px;">
+          <button type="button" data-import-order="${escapeHtml(o.orderNumber)}" style="flex:1;" ${busy ? 'disabled' : ''}>下見して登録</button>
+          <button type="button" data-skip-order="${escapeHtml(o.orderNumber)}" ${busy ? 'disabled' : ''} style="width:auto; background:#f3f4f6; color:#4b5563; border:1px solid #d1d5db; padding:0 12px;">今後スキップ</button>
+        </div>
       </div>`;
     }).join('');
+  }
+
+  // idx（数値）でも orderNumber（文字列）でも安全に注文番号へ解決し、完了時は配列添字ではなく注文番号で除去する
+  async function skipAmazonOrder(targetOrIdx) {
+    let no = '';
+    if (typeof targetOrIdx === 'number') {
+      const o = amazonOrders[targetOrIdx];
+      no = o ? String(o.orderNumber || '').trim() : '';
+    } else {
+      no = String(targetOrIdx || '').trim();
+    }
+    if (!/^\d{3}-\d{7}-\d{7}$/.test(no)) return;
+    if (amazonSkipInFlight.has(no)) return;
+    if (!confirm(`注文 ${no} を今後「Amazonの注文から登録」に拾わないようにしますか？\n（間違えた時は上の「スキップ済みの注文番号を確認・解除」から戻せます）`)) return;
+
+    amazonSkipInFlight.add(no);
+    renderAmazonOrders();
+    try {
+      const res = await callGasApi('skipAmazonOrder', { orderNumber: no });
+      if (!res || !res.ok) {
+        showToast((res && res.error) || 'スキップ保存に失敗しました');
+        if (!res || !res.code) await loadAmazonOrders();
+        return;
+      }
+      ++amazonLoadSeq;
+      const beforeLen = amazonOrders.length;
+      amazonOrders = amazonOrders.filter(x => x.orderNumber !== no);
+      if (amazonOrders.length < beforeLen) {
+        amazonHiddenMeta.skipped += (beforeLen - amazonOrders.length);
+      }
+      if (!amazonHiddenMeta.allSkippedOrders.includes(no)) {
+        amazonHiddenMeta.allSkippedOrders.push(no);
+      }
+      showToast('この注文を次回からスキップします');
+    } finally {
+      amazonSkipInFlight.delete(no);
+      renderAmazonOrders();
+    }
+  }
+
+  async function unskipAmazonOrderFromModal(orderNumber) {
+    const no = String(orderNumber || '').trim();
+    if (!/^\d{3}-\d{7}-\d{7}$/.test(no)) return;
+    if (amazonSkipInFlight.has(no)) return;
+    amazonSkipInFlight.add(no);
+    try {
+      const res = await callGasApi('unskipAmazonOrder', { orderNumber: no });
+      if (!res || !res.ok) {
+        showToast((res && res.error) || 'スキップ解除に失敗しました');
+        if (!res || !res.code) await loadAmazonOrders();
+        return;
+      }
+      showToast(`注文 ${no} のスキップを解除しました`);
+    } finally {
+      amazonSkipInFlight.delete(no);
+    }
+    await loadAmazonOrders();
+  }
+
+  // =========================================================================
+  // ⑦ 定期支出（家賃・固定費）の管理と今月分登録
+  // =========================================================================
+  let recurringItems = [];
+  let recurringCurrentMonth = '';
+  let recurringListError = '';
+  let recurringClientClock = 0;
+  let recurringLatestAppliedClock = 0;
+  let recurringActiveLoadId = 0;
+  let recurringReconcileFence = 0;
+  let recurringUnreconciled = false;
+  let recurringPendingBestList = null;
+  let recurringAppliedRev = -1;
+  let recurringDraftCreateId = '';
+  let recurringDraftCreateSent = false;
+  let recurringDraftSeq = 0;
+  const recurringInFlight = new Set();
+
+  function markRecurringUncertain() {
+    recurringReconcileFence = ++recurringClientClock;
+    recurringUnreconciled = true;
+  }
+
+  function makeRecurringDraftId() {
+    return 'REC-' + Date.now().toString(36) + '-' + (++recurringDraftSeq) + '-' + Math.floor(Math.random() * 900000 + 100000);
+  }
+
+  function ensureRecurringDraftCreateId() {
+    if (!recurringDraftCreateId) {
+      recurringDraftCreateId = makeRecurringDraftId();
+      recurringDraftCreateSent = false;
+    }
+    return recurringDraftCreateId;
+  }
+
+  function findRecurringItem(targetOrIdx) {
+    if (typeof targetOrIdx === 'number') return recurringItems[targetOrIdx] || null;
+    const id = String(targetOrIdx || '').trim();
+    return id ? (recurringItems.find(x => x && x.id === id) || null) : null;
+  }
+
+  function bindRecurringListDelegation(listEl) {
+    if (listEl && !listEl._recBound && typeof listEl.addEventListener === 'function') {
+      listEl._recBound = true;
+      listEl.addEventListener('click', function(ev) {
+        const t = ev && ev.target;
+        const relBtn = (t && typeof t.closest === 'function') ? t.closest('[data-rec-reload]') : (t && t.getAttribute && t.getAttribute('data-rec-reload') ? t : null);
+        if (relBtn) { loadRecurringExpenses(); return; }
+        const editBtn = (t && typeof t.closest === 'function') ? t.closest('[data-rec-edit]') : (t && t.getAttribute && t.getAttribute('data-rec-edit') ? t : null);
+        if (editBtn) { editRecurringItem(editBtn.getAttribute('data-rec-edit')); return; }
+        const togBtn = (t && typeof t.closest === 'function') ? t.closest('[data-rec-toggle]') : (t && t.getAttribute && t.getAttribute('data-rec-toggle') ? t : null);
+        if (togBtn) { toggleRecurringEnabled(togBtn.getAttribute('data-rec-toggle')); return; }
+        const delBtn = (t && typeof t.closest === 'function') ? t.closest('[data-rec-delete]') : (t && t.getAttribute && t.getAttribute('data-rec-delete') ? t : null);
+        if (delBtn) { deleteRecurringItem(delBtn.getAttribute('data-rec-delete')); }
+      });
+    }
+  }
+
+  // 保存・停止・削除・再読込の成功一覧を因果順序と単調増加 revision で照合して採用する。
+  // 通信断による未照合状態(recurringUnreconciled)の間は、通信断確定より前に開始した応答ではまだ未照合状態を解除しないが、
+  // 照合中に届いたより新しい revision の一覧は recurringPendingBestList に保持しておき、照合完了時に最大 revision を採用する。
+  function applyRecurringListResult(listRes, reqClock) {
+    if (!listRes || !listRes.ok || !Array.isArray(listRes.items)) return false;
+    const clk = typeof reqClock === 'number' ? reqClock : (++recurringClientClock);
+    if (recurringUnreconciled && clk <= recurringReconcileFence) {
+      if (typeof listRes.revision === 'number') {
+        if (!recurringPendingBestList || listRes.revision >= recurringPendingBestList.revision) {
+          recurringPendingBestList = listRes;
+        }
+      }
+      return true;
+    }
+    let chosen = listRes;
+    if (recurringPendingBestList && typeof chosen.revision === 'number' &&
+        recurringPendingBestList.revision > chosen.revision) {
+      chosen = recurringPendingBestList;
+    }
+    if (clk > recurringReconcileFence) {
+      recurringUnreconciled = false;
+      recurringPendingBestList = null;
+    }
+    if (typeof chosen.revision === 'number') {
+      if (chosen.revision < recurringAppliedRev) {
+        if (!recurringListError) renderRecurringExpenses(recurringCurrentMonth);
+        return true;
+      }
+      if (chosen.revision === recurringAppliedRev && clk < recurringLatestAppliedClock) {
+        if (!recurringListError) renderRecurringExpenses(recurringCurrentMonth);
+        return true;
+      }
+      recurringAppliedRev = chosen.revision;
+    } else if (clk < recurringLatestAppliedClock) {
+      if (!recurringListError) renderRecurringExpenses(recurringCurrentMonth);
+      return true;
+    }
+    if (clk > recurringLatestAppliedClock) recurringLatestAppliedClock = clk;
+    recurringListError = '';
+    recurringItems = chosen.items;
+    recurringCurrentMonth = chosen.currentMonth || '';
+    renderRecurringExpenses(recurringCurrentMonth);
+    return true;
+  }
+
+  function renderRecurringLoadError(msg) {
+    recurringListError = String(msg || '最新の一覧を取得できませんでした。再読込してください。');
+    recurringItems = [];
+    const listEl = document.getElementById('recurring-list');
+    bindRecurringListDelegation(listEl);
+    if (listEl) {
+      listEl.innerHTML =
+        `<div class="bd-empty">${escapeHtml(recurringListError)}` +
+        `<div style="margin-top:8px;"><button type="button" class="chip-btn" data-rec-reload="1">一覧を再読込</button></div>` +
+        `</div>`;
+    }
+  }
+
+  function openRecurringModal() {
+    const conflictEl = document.getElementById('rec-conflict-note');
+    if (conflictEl) conflictEl.style.display = 'none';
+    document.getElementById('recurring-modal').style.display = 'flex';
+    loadRecurringExpenses();
+  }
+
+  function closeRecurringModal(e) {
+    if (e && e.target !== document.getElementById('recurring-modal')) return;
+    document.getElementById('recurring-modal').style.display = 'none';
+  }
+
+  async function loadRecurringExpenses() {
+    const reqClock = ++recurringClientClock;
+    const myLoadId = ++recurringActiveLoadId;
+    const listEl = document.getElementById('recurring-list');
+    bindRecurringListDelegation(listEl);
+    listEl.innerHTML = '<div class="bd-empty">定期支出を読み込んでいます...</div>';
+    let res;
+    try {
+      res = await callGasApi('listRecurring', {});
+    } catch (err) {
+      if (reqClock < recurringLatestAppliedClock || myLoadId !== recurringActiveLoadId) return;
+      if (recurringUnreconciled) markRecurringUncertain();
+      renderRecurringLoadError((err && err.message) || '通信に失敗しました。一覧を再読込してください。');
+      return;
+    }
+    if (!res || !res.ok) {
+      if (reqClock < recurringLatestAppliedClock || myLoadId !== recurringActiveLoadId) return;
+      if (recurringUnreconciled) markRecurringUncertain();
+      renderRecurringLoadError((res && res.error) || '読み込めませんでした');
+      return;
+    }
+    applyRecurringListResult(res, reqClock);
+  }
+
+  function renderRecurringExpenses(currentMonth) {
+    const listEl = document.getElementById('recurring-list');
+    bindRecurringListDelegation(listEl);
+    if (recurringListError) {
+      renderRecurringLoadError(recurringListError);
+      return;
+    }
+    if (recurringItems.length === 0) {
+      listEl.innerHTML = '<div class="bd-empty">まだ定期支出が登録されていません。下の「＋ 新しい定期支出を追加」から家賃などを登録できます。</div>';
+      return;
+    }
+    listEl.innerHTML = recurringItems.map((it) => {
+      const dayLabel = it.dayOfMonth === '月末' ? '毎月末' : `毎月${it.dayOfMonth}日`;
+      const badges = [];
+      badges.push(it.enabled ? '<span class="amz-badge done">有効</span>' : '<span class="amz-badge warn">停止中</span>');
+      if (it.validRow === false) badges.push('<span class="amz-badge warn">⚠️ シート値要確認</span>');
+      if (it.expenseType === '特別費') badges.push('<span class="amz-badge warn">特別費</span>');
+      if (it.registeredThisMonth) badges.push(`<span class="amz-badge done">✅ ${escapeHtml(currentMonth || '今月')} 登録済</span>`);
+      const catLabel = it.minorCategory ? `${it.majorCategory}/${it.minorCategory}` : it.majorCategory;
+      const busy = recurringInFlight.has(it.id);
+      return `<div class="amz-order${it.enabled ? '' : ' is-imported'}">
+        <div class="amz-order-head">
+          <span class="amz-order-date">${escapeHtml(dayLabel)} ／ ${escapeHtml(it.payer)}（${escapeHtml(it.sharingRule)}）</span>
+          <span class="amz-order-total">${formatYen(it.amount)}</span>
+        </div>
+        <div class="amz-order-items"><strong>${escapeHtml(it.itemName)}</strong>（${escapeHtml(it.storeName)} / ${escapeHtml(catLabel)} / ${escapeHtml(it.paymentMethod)}）</div>
+        <div class="amz-badges">${badges.join('')}</div>
+        <div style="display:flex; gap:6px; margin-top:6px;">
+          <button type="button" data-rec-edit="${escapeHtml(it.id)}" ${busy ? 'disabled' : ''} style="flex:1;">編集</button>
+          <button type="button" data-rec-toggle="${escapeHtml(it.id)}" ${busy ? 'disabled' : ''} style="flex:1; background:#f3f4f6; color:#374151; border:1px solid #d1d5db;">${it.enabled ? '一時停止' : '再開'}</button>
+          <button type="button" data-rec-delete="${escapeHtml(it.id)}" ${busy ? 'disabled' : ''} style="width:auto; background:#fee2e2; color:#991b1b; border:1px solid #fecaca; padding:0 10px;">削除</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  function resetRecurringForm() {
+    recurringDraftCreateId = '';
+    recurringDraftCreateSent = false;
+    document.getElementById('rec-id').value = '';
+    document.getElementById('rec-enabled').value = 'true';
+    const digEl = document.getElementById('rec-expected-digest');
+    if (digEl) digEl.value = '';
+    document.getElementById('rec-item-name').value = '';
+    document.getElementById('rec-amount').value = '';
+    document.getElementById('rec-day').value = '27';
+    document.getElementById('rec-store').value = '';
+    document.getElementById('rec-major').value = 'その他';
+    document.getElementById('rec-minor').value = '';
+    document.getElementById('rec-expense-type').value = '日常費';
+    document.getElementById('rec-payer').value = '夫';
+    document.getElementById('rec-sharing').value = '折半 (5:5)';
+    document.getElementById('rec-method').value = '口座振替';
+    document.getElementById('rec-memo').value = '';
+    document.getElementById('rec-form-title').textContent = '＋ 新しい定期支出を追加';
+  }
+
+  function editRecurringItem(targetOrIdx) {
+    const it = findRecurringItem(targetOrIdx);
+    if (!it || recurringInFlight.has(it.id)) return;
+    recurringDraftCreateId = '';
+    recurringDraftCreateSent = false;
+    document.getElementById('rec-id').value = it.id;
+    document.getElementById('rec-enabled').value = it.enabled ? 'true' : 'false';
+    const digEl = document.getElementById('rec-expected-digest');
+    if (digEl) digEl.value = it.versionDigest || '';
+    document.getElementById('rec-item-name').value = it.itemName;
+    document.getElementById('rec-amount').value = it.amount;
+    document.getElementById('rec-day').value = String(it.dayOfMonth);
+    document.getElementById('rec-store').value = it.storeName;
+    document.getElementById('rec-major').value = it.majorCategory || 'その他';
+    document.getElementById('rec-minor').value = it.minorCategory || '';
+    document.getElementById('rec-expense-type').value = it.expenseType || '日常費';
+    document.getElementById('rec-payer').value = it.payer || '夫';
+    document.getElementById('rec-sharing').value = it.sharingRule || '折半 (5:5)';
+    document.getElementById('rec-method').value = it.paymentMethod || '口座振替';
+    document.getElementById('rec-memo').value = it.memo || '';
+    document.getElementById('rec-form-title').textContent = `✏️ 「${it.itemName}」を編集中`;
+    document.getElementById('rec-form-wrap').open = true;
+  }
+
+  async function submitRecurringForm() {
+    const editingId = document.getElementById('rec-id').value.trim();
+    const isUpdate = Boolean(editingId);
+    const lockKey = isUpdate ? editingId : '__create__';
+    if (recurringInFlight.has(lockKey)) return;
+    const digEl = document.getElementById('rec-expected-digest');
+    const expectedDigest = digEl ? digEl.value : '';
+    const rawAmt = String(document.getElementById('rec-amount').value ?? '').trim();
+    const createId = isUpdate ? '' : ensureRecurringDraftCreateId();
+    const isClientRetry = !isUpdate && recurringDraftCreateSent;
+    const item = {
+      id: isUpdate ? editingId : createId,
+      mode: isUpdate ? 'update' : 'create',
+      clientRetry: isClientRetry ? true : undefined,
+      expectedDigest: isUpdate ? expectedDigest : undefined,
+      enabled: document.getElementById('rec-enabled').value !== 'false',
+      itemName: document.getElementById('rec-item-name').value.trim(),
+      amount: /^\d+$/.test(rawAmt) ? Number(rawAmt) : rawAmt,
+      dayOfMonth: document.getElementById('rec-day').value.trim(),
+      storeName: document.getElementById('rec-store').value.trim(),
+      majorCategory: document.getElementById('rec-major').value,
+      minorCategory: document.getElementById('rec-minor').value.trim(),
+      expenseType: document.getElementById('rec-expense-type').value,
+      payer: document.getElementById('rec-payer').value,
+      sharingRule: document.getElementById('rec-sharing').value,
+      paymentMethod: document.getElementById('rec-method').value.trim() || '口座振替',
+      memo: document.getElementById('rec-memo').value.trim()
+    };
+    recurringInFlight.add(lockKey);
+    if (!isUpdate) recurringDraftCreateSent = true;
+    if (isUpdate && !recurringListError) renderRecurringExpenses(recurringCurrentMonth);
+    const reqClock = ++recurringClientClock;
+    let res;
+    try {
+      res = await callGasApi('saveRecurring', { item: item });
+    } catch (err) {
+      recurringInFlight.delete(lockKey);
+      markRecurringUncertain();
+      if (isUpdate) {
+        resetRecurringForm();
+        document.getElementById('rec-form-wrap').open = false;
+      }
+      renderRecurringLoadError((err && err.message) || '保存結果を確認できませんでした。一覧を再読込してください。');
+      showToast('通信エラーが発生しました。一覧を再読込してください');
+      return;
+    }
+    // 描画・再取得の前に必ず in-flight を解除し、完了後の HTML に disabled が残らないようにする
+    recurringInFlight.delete(lockKey);
+    if (!res || !res.ok) {
+      const code = res && res.code;
+      const isInputOnly = (code === 'VALIDATION' || code === 'INVALID_ID' || code === 'AUTH');
+      if (isInputOnly) {
+        // 書込み前の入力検証エラー: 初回作成が未送信と同等なので clientRetry はまだ立てない（既に送信済だった場合は維持）
+        if (!isUpdate && !isClientRetry) recurringDraftCreateSent = false;
+        if (isUpdate && !recurringListError) renderRecurringExpenses(recurringCurrentMonth);
+        showToast((res && res.error) || '入力内容を確認してください');
+        return;
+      }
+      if (code === 'NOT_FOUND' || code === 'ALREADY_DELETED' || code === 'CONFLICT' || code === 'VERSION_REQUIRED' || code === 'INVALID_MODE' || code === 'DUPLICATE_ID') {
+        resetRecurringForm();
+        document.getElementById('rec-form-wrap').open = false;
+        await loadRecurringExpenses();
+        showToast((res && res.error) || '保存に失敗しました');
+        return;
+      }
+      // 通信断・非JSON応答など、サーバー書込み成否が不明なエラー:
+      // 通信断フェンスを立て、これ以前に開始した古い応答では上書きさせず、新しい一覧再取得で照合する
+      markRecurringUncertain();
+      if (isUpdate) {
+        resetRecurringForm();
+        document.getElementById('rec-form-wrap').open = false;
+        await loadRecurringExpenses();
+        showToast((res && res.error) || '通信が途切れました。最新の一覧を確認してください');
+        return;
+      }
+      await loadRecurringExpenses();
+      if (!recurringListError && recurringItems.some(x => x && x.id === createId)) {
+        resetRecurringForm();
+        document.getElementById('rec-form-wrap').open = false;
+        showToast('定期支出を保存しました');
+        return;
+      }
+      showToast((res && res.error) || '保存結果を確認できませんでした。通信回復後にもう一度「保存する」を押せます（二重登録されません）');
+      return;
+    }
+    resetRecurringForm();
+    document.getElementById('rec-form-wrap').open = false;
+    if (!applyRecurringListResult(res.list, reqClock)) {
+      await loadRecurringExpenses();
+    }
+    showToast('定期支出を保存しました');
+  }
+
+  async function toggleRecurringEnabled(targetOrIdx) {
+    const it = findRecurringItem(targetOrIdx);
+    if (!it || recurringInFlight.has(it.id)) return;
+    const targetId = it.id;
+    const wasEnabled = it.enabled;
+    // 同じ項目を編集中に一時停止/再開した場合は古いフォームを破棄して復活を防ぐ
+    if (document.getElementById('rec-id').value.trim() === targetId) {
+      resetRecurringForm();
+      document.getElementById('rec-form-wrap').open = false;
+    }
+    recurringInFlight.add(targetId);
+    renderRecurringExpenses(recurringCurrentMonth);
+    const reqClock = ++recurringClientClock;
+    let res;
+    try {
+      res = await callGasApi('saveRecurring', {
+        item: Object.assign({}, it, { mode: 'update', expectedDigest: it.versionDigest, enabled: !wasEnabled })
+      });
+    } catch (err) {
+      recurringInFlight.delete(targetId);
+      markRecurringUncertain();
+      renderRecurringLoadError((err && err.message) || '更新結果を確認できませんでした。一覧を再読込してください。');
+      showToast('通信エラーが発生しました。一覧を再読込してください');
+      return;
+    }
+    recurringInFlight.delete(targetId);
+    if (!res || !res.ok) {
+      if (!res || !res.code) markRecurringUncertain();
+      showToast((res && res.error) || '更新に失敗しました');
+      await loadRecurringExpenses();
+      return;
+    }
+    if (!applyRecurringListResult(res.list, reqClock)) {
+      await loadRecurringExpenses();
+    }
+    showToast(wasEnabled ? '定期支出を一時停止しました' : '定期支出を再開しました');
+  }
+
+  async function deleteRecurringItem(targetOrIdx) {
+    const it = findRecurringItem(targetOrIdx);
+    if (!it || recurringInFlight.has(it.id)) return;
+    const targetId = it.id;
+    if (!confirm(`定期支出「${it.itemName}（${formatYen(it.amount)}）」を削除しますか？\n（すでに登録済みの過去明細は消えません）`)) return;
+    if (document.getElementById('rec-id').value.trim() === targetId) {
+      resetRecurringForm();
+      document.getElementById('rec-form-wrap').open = false;
+    }
+    recurringInFlight.add(targetId);
+    renderRecurringExpenses(recurringCurrentMonth);
+    const reqClock = ++recurringClientClock;
+    let res;
+    try {
+      res = await callGasApi('deleteRecurring', { id: targetId, expectedDigest: it.versionDigest });
+    } catch (err) {
+      recurringInFlight.delete(targetId);
+      markRecurringUncertain();
+      renderRecurringLoadError((err && err.message) || '削除結果を確認できませんでした。一覧を再読込してください。');
+      showToast('通信エラーが発生しました。一覧を再読込してください');
+      return;
+    }
+    recurringInFlight.delete(targetId);
+    if (!res || !res.ok) {
+      if (!res || !res.code) markRecurringUncertain();
+      showToast((res && res.error) || '削除に失敗しました');
+      await loadRecurringExpenses();
+      return;
+    }
+    if (!applyRecurringListResult(res.list, reqClock)) {
+      await loadRecurringExpenses();
+    }
+    showToast('定期支出を削除しました');
+  }
+
+  async function runRecurringNow() {
+    if (recurringInFlight.has('__run__')) return;
+    const includeUpcoming = !!document.getElementById('rec-include-upcoming').checked;
+    const conflictEl = document.getElementById('rec-conflict-note');
+    if (conflictEl) conflictEl.style.display = 'none';
+    recurringInFlight.add('__run__');
+    const reqClock = ++recurringClientClock;
+    let res;
+    try {
+      res = await callGasApi('runRecurring', { includeUpcoming: includeUpcoming });
+    } catch (err) {
+      recurringInFlight.delete('__run__');
+      markRecurringUncertain();
+      renderRecurringLoadError((err && err.message) || '実行結果を確認できませんでした。一覧を再読込してください。');
+      showToast('通信エラーが発生しました。一覧を再読込してください');
+      return;
+    }
+    recurringInFlight.delete('__run__');
+    if (!res || !res.ok) {
+      if (!res || !res.code) markRecurringUncertain();
+      showToast((res && res.error) || '定期支出の登録に失敗しました');
+      await loadRecurringExpenses();
+      return;
+    }
+    const editingId = document.getElementById('rec-id').value.trim();
+    if (editingId && Array.isArray(res.addedItems) && res.addedItems.some(a => a && a.id === editingId)) {
+      resetRecurringForm();
+      document.getElementById('rec-form-wrap').open = false;
+    }
+    if (res.summary && res.summary.ok && typeof renderSummary === 'function') {
+      renderSummary(res.summary);
+    } else if (typeof loadSummary === 'function') {
+      try { await loadSummary(); } catch (_) {}
+    } else {
+      showToast('集計の再取得のため画面を再読込してください');
+    }
+    const warnings = [];
+    if (Array.isArray(res.conflictItems) && res.conflictItems.length > 0) {
+      warnings.push(...res.conflictItems.map(c => `${c.itemName}: ${c.reason}`));
+    }
+    if (Array.isArray(res.invalidItems) && res.invalidItems.length > 0) {
+      warnings.push(...res.invalidItems.map(c => `${c.itemName}: ${c.reason}`));
+    }
+    if (conflictEl && warnings.length > 0) {
+      conflictEl.textContent = warnings.join(' ／ ');
+      conflictEl.style.display = 'block';
+    }
+    if (!applyRecurringListResult(res.list, reqClock)) {
+      await loadRecurringExpenses();
+    }
+    if (res.addedCount > 0) {
+      showToast(`今月分の定期支出を ${res.addedCount}件 登録しました` + (warnings.length ? `（要確認 ${warnings.length}件）` : ''));
+    } else if (warnings.length > 0) {
+      showToast(`要確認の項目が ${warnings.length}件 あります`);
+    } else {
+      showToast(`新規登録対象はありませんでした（登録済みスキップ ${res.skippedCount || 0}件）`);
+    }
   }
 
   // 注文1件を、レシート下見と同じ形（currentAnalysis）に組み立てる
@@ -3836,8 +4637,10 @@
     return { date: o.date, storeName: 'Amazon.co.jp', totalAmount: o.total, items: items };
   }
 
-  async function startAmazonImport(idx) {
-    const o = amazonOrders[idx];
+  async function startAmazonImport(targetOrIdx) {
+    const o = (typeof targetOrIdx === 'number')
+      ? amazonOrders[targetOrIdx]
+      : amazonOrders.find(x => x && x.orderNumber === String(targetOrIdx || '').trim());
     if (!o) return;
     if (o.imported && !confirm('この注文はもう登録されています。\n同じ内容をもう一度登録すると二重になります（同じ日・同じ品名・同じ金額の行は自動で飛ばします）。下見を開きますか？')) return;
     if (o.furusato && !confirm('ふるさと納税の返礼品らしい注文です。\n寄付の支払いを家計簿に入れますか？（入れない時は「キャンセル」）')) return;
